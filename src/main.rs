@@ -793,6 +793,14 @@ struct AppState {
     now_origin: i32,
     /// 启动参数 --play-id 指定的待播放曲目（等库就绪后执行）
     start_play: Option<i64>,
+    /// 进度条点击后短暂锁定显示位置（目标比例, 时刻），避免引擎尚未 seek 完成时闪回旧位置
+    seek_hold: Option<(f32, Instant)>,
+    /// 播放页歌词手动滚动的时刻（5 秒无新滚动则恢复跟随；暂停时暂停计时）
+    lyric_free_at: Option<Instant>,
+    /// 播放页封面模式：0 黑胶旋转，1 大封面静止
+    cover_mode: i32,
+    /// 静音前的音量（点音量图标恢复用）
+    vol_before_mute: Option<f32>,
 }
 
 /// 后台任务回传（网络 / 写盘）
@@ -1169,6 +1177,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|| db::sort_default_desc(sorts[i]));
     }
 
+    let cover_mode = db
+        .setting("now.cover_mode")
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(0)
+        .clamp(0, 1);
+
     let state = Rc::new(RefCell::new(AppState {
         db: db.clone(),
         covers: covers.clone(),
@@ -1244,9 +1258,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         sort_desc,
         now_origin: 0,
         start_play: None,
+        seek_hold: None,
+        lyric_free_at: None,
+        cover_mode,
+        vol_before_mute: None,
     }));
 
     // ---- P7 设置：外观 / 源开关 / 窗口行为 ----
+    app.set_cover_mode(cover_mode);
     app.set_cfg_close_tray(cfg_close_tray);
     app.set_cfg_opacity(cfg_opacity);
     app.set_cfg_theme(cfg_theme);
@@ -1640,9 +1659,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let app2 = app.clone_strong();
         let st = state.clone();
-        app.on_tag_open_requested(move || match st.borrow().current_id {
-            Some(id) => open_tag_editor(&app2, &st, id),
-            None => app2.set_status_text("先在列表里点一首歌".into()),
+        app.on_tag_open_requested(move || {
+            // 先取出 id 再分发：不能在 match 的 scrutinee 里持有 borrow，
+            // 否则被调用的 open_tag_editor 内部 borrow_mut 会直接 panic（点「标签」即崩）
+            let cur = st.borrow().current_id;
+            match cur {
+                Some(id) => open_tag_editor(&app2, &st, id),
+                None => app2.set_status_text("先在列表里点一首歌".into()),
+            }
         });
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -2036,15 +2060,104 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             dlog(&format!("QUEUE_REPEAT {code}"));
         });
     }
+    // 播放模式合并按钮：单曲循环 → 列表循环 → 随机 → 单曲循环
+    {
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_cycle_play_mode(move || {
+            let (repeat, shuffle) = {
+                let mut s = st.borrow_mut();
+                let mode = if s.queue.shuffle {
+                    2
+                } else if s.queue.repeat == queue::Repeat::One {
+                    0
+                } else {
+                    1
+                };
+                let next = (mode + 1) % 3;
+                s.queue.set_shuffle(next == 2);
+                s.queue.repeat = if next == 0 {
+                    queue::Repeat::One
+                } else {
+                    queue::Repeat::All
+                };
+                s.db.set_setting("session.repeat", &s.queue.repeat.code().to_string());
+                s.db.set_setting("session.shuffle", if next == 2 { "1" } else { "0" });
+                (s.queue.repeat.code(), next == 2)
+            };
+            app2.set_repeat_mode(repeat);
+            app2.set_shuffle_on(shuffle);
+            app2.set_queue_open(false);
+            dlog(&format!("PLAY_MODE repeat={repeat} shuffle={shuffle}"));
+        });
+    }
+    // 音量图标：静音 / 恢复到静音前的音量
+    {
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_toggle_mute(move || {
+            let mut s = st.borrow_mut();
+            let cur = app2.get_volume();
+            if cur > 0.001 {
+                s.vol_before_mute = Some(cur);
+                if let Some(e) = s.engine.as_ref() {
+                    e.set_volume(0.0);
+                }
+                app2.set_volume(0.0);
+                app2.set_muted(true);
+                dlog(&format!("VOLUME mute from={cur:.2}"));
+            } else {
+                let v = s.vol_before_mute.unwrap_or(0.8).clamp(0.05, 1.0);
+                if let Some(e) = s.engine.as_ref() {
+                    e.set_volume(v);
+                }
+                app2.set_volume(v);
+                app2.set_muted(false);
+                dlog(&format!("VOLUME unmute to={v:.2}"));
+            }
+        });
+    }
+    // 播放队列浮层
+    {
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_queue_toggle(move || {
+            let open = !app2.get_queue_open();
+            app2.set_queue_open(open);
+            if open {
+                refresh_queue(&app2, &st);
+            }
+            dlog(&format!("QUEUE_PANEL open={open}"));
+        });
+    }
+    {
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_queue_play(move |i| {
+            let id = {
+                let mut s = st.borrow_mut();
+                s.queue.jump_to_index(i.max(0) as usize)
+            };
+            if let Some(id) = id {
+                play_track(&app2, &st, id, 0.0, true);
+                refresh_queue(&app2, &st);
+            }
+        });
+    }
     {
         let st = state.clone();
+        let app2 = app.clone_strong();
         app.on_seek_requested(move |ratio| {
-            let s = st.borrow();
+            let ratio = ratio.clamp(0.0, 1.0);
+            // 先收起拖拽态：位置改由下面的乐观值接管，避免闪回旧位置
+            app2.set_drag_ratio(-1.0);
+            let mut s = st.borrow_mut();
             let (Some(engine), Some(_)) = (s.engine.as_ref(), s.current_id) else {
                 return;
             };
             let dur = s.cur_duration;
             if dur <= 0.0 {
+                app2.set_position(ratio);
                 return;
             }
             let target = (ratio as f64) * dur;
@@ -2052,6 +2165,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 engine.seek(target);
                 dlog(&format!("UI_SEEK target={target:.1}s"));
             }
+            // 锁定一帧以上的显示位置，等引擎位置真正追上目标后再交还
+            s.seek_hold = Some((ratio, Instant::now()));
+            app2.set_position(ratio);
+            app2.set_position_text(fmt_time(target).into());
+        });
+    }
+    {
+        let st = state.clone();
+        let app2 = app.clone_strong();
+        app.on_cover_mode_toggled(move || {
+            let mode = {
+                let mut s = st.borrow_mut();
+                s.cover_mode = if s.cover_mode == 0 { 1 } else { 0 };
+                s.cover_mode
+            };
+            app2.set_cover_mode(mode);
+            let db = st.borrow().db.clone();
+            db.set_setting("now.cover_mode", &mode.to_string());
+            dlog(&format!("COVER_MODE mode={mode}"));
+        });
+    }
+    {
+        let st = state.clone();
+        let app2 = app.clone_strong();
+        app.on_lyric_scrolled(move || {
+            st.borrow_mut().lyric_free_at = Some(Instant::now());
+            app2.set_lyric_free(true);
+            dlog("LYRIC_SCROLL");
         });
     }
     {
@@ -2084,9 +2225,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let st = state.clone();
+        let app2 = app.clone_strong();
         app.on_volume_changed(move |v| {
             if let Some(engine) = st.borrow().engine.as_ref() {
                 engine.set_volume(v);
+            }
+            // 拖动滑条离开 0 就解除静音标记
+            if v > 0.001 && app2.get_muted() {
+                app2.set_muted(false);
             }
         });
     }
@@ -2631,6 +2777,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let t2 = t0.elapsed().as_secs_f32() * 1000.0;
             drain_audio(&app2, &st);
             update_position(&app2, &st);
+            tick_lyric_follow(&app2, &st);
             account_play_time(&st);
             save_session_periodic(&app2, &st);
             let t3 = t0.elapsed().as_secs_f32() * 1000.0;
@@ -4248,7 +4395,10 @@ fn writable_id(app: &AppWindow, state: &Rc<RefCell<AppState>>) -> Option<i64> {
 }
 
 fn open_tag_editor(app: &AppWindow, state: &Rc<RefCell<AppState>>, id: i64) {
-    let Some(t) = state.borrow().db.track(id) else {
+    // 注意：这里必须先把 borrow 的结果取出来再 let-else，
+    // 否则 let-else 会把 Ref 的临时值延长到整个函数，后面 borrow_mut 直接 panic
+    let row = { state.borrow().db.track(id) };
+    let Some(t) = row else {
         return;
     };
     {
@@ -5248,22 +5398,33 @@ fn nav_to(app: &AppWindow, state: &Rc<RefCell<AppState>>, route: i32) {
 }
 
 fn update_position(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
-    let s = state.borrow();
-    let Some(engine) = s.engine.as_ref() else { return };
-    if s.current_id.is_none() {
-        return;
-    }
-    let dur = s.cur_duration;
-    let pos = engine.position_secs().min(dur.max(0.0));
+    let Some(engine) = state.borrow().engine.clone() else { return };
+    let (dur, pos, lyrics) = {
+        let mut s = state.borrow_mut();
+        if s.current_id.is_none() {
+            return;
+        }
+        let dur = s.cur_duration;
+        let mut pos = engine.position_secs().min(dur.max(0.0));
+        // 刚点过进度条：引擎位置可能还停在旧值，先按目标位置显示，400ms 后交还
+        if let Some((r, t0)) = s.seek_hold {
+            if t0.elapsed() < Duration::from_millis(400) {
+                pos = (r as f64) * dur;
+            } else {
+                s.seek_hold = None;
+            }
+        }
+        (dur, pos, s.cur_lyrics.clone())
+    };
     if dur > 0.0 {
         app.set_position((pos / dur) as f32);
     }
     app.set_position_text(fmt_time(pos).into());
     app.set_is_playing(!engine.is_paused());
 
-    if !s.cur_lyrics.is_empty() {
+    if !lyrics.is_empty() {
         let mut active = -1i32;
-        for (i, (t, _)) in s.cur_lyrics.iter().enumerate() {
+        for (i, (t, _)) in lyrics.iter().enumerate() {
             // 纯文本歌词时间为 -1，不参与高亮
             if *t >= 0.0 && *t <= pos + 0.15 {
                 active = i as i32;
@@ -5277,6 +5438,30 @@ fn update_position(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     }
 }
 
+/// 播放页歌词：用户手动滚动后连续 5 秒没有新滚动就恢复跟随当前行；
+/// 暂停或离开播放页时倒计时冻结，恢复播放后重新计满 5 秒。
+fn tick_lyric_follow(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    if !app.get_lyric_free() {
+        return;
+    }
+    let playing = app.get_is_playing() && app.get_route() == 6;
+    let mut s = state.borrow_mut();
+    if !playing {
+        s.lyric_free_at = Some(Instant::now());
+        return;
+    }
+    let expired = s
+        .lyric_free_at
+        .map(|t| t.elapsed() >= Duration::from_secs(5))
+        .unwrap_or(true);
+    if expired {
+        s.lyric_free_at = None;
+        drop(s);
+        app.set_lyric_free(false);
+        dlog("LYRIC_FOLLOW_ON");
+    }
+}
+
 fn play_abs(app: &AppWindow, state: &Rc<RefCell<AppState>>, abs: usize) {
     let id = {
         let s = state.borrow();
@@ -5285,6 +5470,27 @@ fn play_abs(app: &AppWindow, state: &Rc<RefCell<AppState>>, abs: usize) {
     if let Some(id) = id {
         play_track(app, state, id, 0.0, true);
     }
+}
+
+/// 刷新播放队列浮层：按实际播放顺序（随机时即打乱后的顺序）取标题/艺人/时长
+fn refresh_queue(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    let (ids, pos) = {
+        let s = state.borrow();
+        (s.queue.order_ids(), s.queue.current_pos())
+    };
+    let db = state.borrow().db.clone();
+    let mut items: Vec<QueueItem> = Vec::with_capacity(ids.len());
+    for (i, id) in ids.iter().enumerate() {
+        if let Some(t) = db.track(*id) {
+            items.push(QueueItem {
+                title: t.title.as_str().into(),
+                artist: t.artist.as_str().into(),
+                dur: fmt_time(t.duration).into(),
+                active: i == pos,
+            });
+        }
+    }
+    app.set_queue_items(ModelRc::new(VecModel::from(items)));
 }
 
 /// 按 id 播放：直接从库里取这一行，队列只决定“下一首/上一首”的顺序

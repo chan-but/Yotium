@@ -63,6 +63,25 @@ impl Queue {
         self.order.get(self.pos).copied()
     }
 
+    /// 按实际播放顺序（随机模式下即为打乱后的顺序）返回 track id
+    pub fn order_ids(&self) -> Vec<i64> {
+        self.order.iter().map(|&i| self.ids[i]).collect()
+    }
+
+    /// 当前曲目在播放顺序里的位置（队列浮层高亮用）
+    pub fn current_pos(&self) -> usize {
+        self.pos
+    }
+
+    /// 跳到播放顺序中的第 pos 个
+    pub fn jump_to_index(&mut self, pos: usize) -> Option<i64> {
+        if pos >= self.order.len() {
+            return None;
+        }
+        self.pos = pos;
+        self.current()
+    }
+
     /// 曲库变化时同步 id 列表；内容一致时不动（不打断正在播放的顺序）
     pub fn sync_ids(&mut self, ids: Vec<i64>) {
         if ids == self.ids {
