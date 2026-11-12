@@ -3851,30 +3851,32 @@ export component AppWindow inherits Window {
             clip: true;
 
             property <length> inner-w: self.width;
-            property <length> track-x: 74px;
-            property <length> track-w: inner-w - 148px;
+            // 进度条只比中心控制组（212px）略宽：212 + 两端各 38px
+            property <length> track-w: Math.min(288px, inner-w - 240px);
+            property <length> track-x: (inner-w - track-w) / 2;
             property <float> bar-ratio: root.drag-ratio >= 0 ? root.drag-ratio : root.position;
 
             // ---- 进度区：两端时间 + 左→右渐变轨道 ----
             Text {
-                x: 22px;
+                x: track-x - 52px;
                 y: 4px;
                 width: 44px;
                 height: 13px;
                 text: root.position-text;
                 color: #6a6a80;
                 font-size: 10px;
+                horizontal-alignment: end;
                 vertical-alignment: center;
             }
             Text {
-                x: inner-w - 66px;
+                x: track-x + track-w + 8px;
                 y: 4px;
                 width: 44px;
                 height: 13px;
                 text: root.duration-text;
                 color: #6a6a80;
                 font-size: 10px;
-                horizontal-alignment: end;
+                horizontal-alignment: start;
                 vertical-alignment: center;
             }
             // 未播放段：暗渐变
@@ -3948,10 +3950,10 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ---- 左：当前曲目缩略图 + 曲名/艺人（与中心控制组同一水平中线 y=50） ----
+            // ---- 左：当前曲目缩略图 + 曲名/艺人（作为整体在胶囊内竖直居中，中线 y=37） ----
             Rectangle {
-                x: 26px;
-                y: 30px;
+                x: 36px;
+                y: 17px;
                 width: 40px;
                 height: 40px;
                 border-radius: 10px;
@@ -3974,9 +3976,9 @@ export component AppWindow inherits Window {
                 }
             }
             Text {
-                x: 76px;
-                y: 36px;
-                width: 140px;
+                x: 88px;
+                y: 24px;
+                width: 150px;
                 height: 13px;
                 text: root.now-title;
                 color: #f0f0f5;
@@ -3986,9 +3988,9 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
             }
             Text {
-                x: 76px;
-                y: 50px;
-                width: 140px;
+                x: 88px;
+                y: 38px;
+                width: 150px;
                 height: 13px;
                 text: root.now-artist;
                 color: #7a7a92;
@@ -3998,9 +4000,9 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
             }
             now_hover := TouchArea {
-                x: 20px;
-                y: 26px;
-                width: 210px;
+                x: 28px;
+                y: 13px;
+                width: 216px;
                 height: 48px;
                 clicked => { root.open-now(); }
             }
@@ -4098,11 +4100,12 @@ export component AppWindow inherits Window {
 
                 vol_icon := TouchArea {
                     width: 22px;
-                    height: 22px;
+                    // 与 30px 高的控件同高，图标在内部垂直居中（此前 22 高被布局顶对齐，视觉偏上约 4px）
+                    height: 30px;
                     clicked => { root.toggle-mute(); }
                     IVolume {
                         x: 2px;
-                        y: 2px;
+                        y: 6px;
                         icon-size: 18px;
                         tint: root.muted ? #4b4b5e : #8a8aa2;
                     }

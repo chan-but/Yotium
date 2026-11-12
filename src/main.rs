@@ -2370,6 +2370,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let app2 = app.clone_strong();
         let st = state.clone();
         app.on_window_drag(move || {
+            // 只有顶栏（56 逻辑像素）内的按下才允许发起非客户区拖拽。
+            // 底栏的点击一旦走到 WM_NCLBUTTONDOWN(HTCAPTION)，系统的「双击标题栏最大化」
+            // 就会把整页放大（用户看到的「双击底栏整页放大」就是这条路径）。
+            let limit = (56.0 * app2.window().scale_factor()) as i32 + 8;
+            let inside = shell::cursor_client()
+                .map(|(_, y)| y >= 0 && y <= limit)
+                .unwrap_or(false);
+            if !inside {
+                dlog("WIN_DRAG_BLOCK");
+                return;
+            }
             let double = {
                 let mut s = st.borrow_mut();
                 let d = s.last_drag.elapsed() < Duration::from_millis(400);
@@ -3127,6 +3138,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             shell::set_dark_titlebar();
             // winit 之后仍可能按初始样式把系统按钮加回来，起一个低频卫兵兜底
             shell::start_borderless_guard();
+            // 已经绘出首帧后主动提到前台：从终端/IDE 启动时窗口往往未激活，
+            // 首次点击会被系统当作「激活窗口」吞掉（用户反馈的刚进软件点不动）
+            let ok = shell::activate_main();
+            dlog(&format!("WIN_ACTIVATE ok={ok}"));
             // 无边框后客户区尺寸才等于窗口尺寸，重新记录普通模式的还原尺寸
             let sz = app2.window().size();
             st.borrow_mut().normal_size = (sz.width, sz.height);

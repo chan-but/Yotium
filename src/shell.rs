@@ -109,7 +109,12 @@ extern "system" {
     fn DestroyMenu(menu: HMENU) -> BOOL;
     fn TrackPopupMenu(menu: HMENU, flags: UINT, x: i32, y: i32, res: i32, h: HWND, r: *const POINT) -> BOOL;
     fn GetCursorPos(p: *mut POINT) -> BOOL;
+    fn ScreenToClient(h: HWND, p: *mut POINT) -> BOOL;
     fn SetForegroundWindow(h: HWND) -> BOOL;
+    fn BringWindowToTop(h: HWND) -> BOOL;
+    fn GetForegroundWindow() -> HWND;
+    fn GetCurrentThreadId() -> DWORD;
+    fn AttachThreadInput(a: DWORD, b: DWORD, attach: BOOL) -> BOOL;
     fn PostMessageW(h: HWND, msg: UINT, w: WPARAM, l: LPARAM) -> BOOL;
     fn LoadImageW(inst: HINSTANCE, name: *const u16, ty: UINT, cx: i32, cy: i32, flags: UINT) -> HANDLE;
     fn SetLayeredWindowAttributes(h: HWND, key: u32, alpha: u8, flags: DWORD) -> BOOL;
@@ -184,6 +189,7 @@ const WS_MAXIMIZEBOX: isize = 0x0001_0000;
 const WM_NCLBUTTONDOWN: UINT = 0x00A1;
 const HTCAPTION: isize = 2;
 const SW_MAXIMIZE: i32 = 3;
+const SW_SHOW: i32 = 5;
 const SW_MINIMIZE: i32 = 6;
 const SW_RESTORE: i32 = 9;
 const WS_EX_LAYERED: isize = 0x0008_0000;
@@ -568,6 +574,49 @@ pub fn minimize_main() {
     }
     unsafe {
         ShowWindow(h, SW_MINIMIZE);
+    }
+}
+
+/// 光标当前落在客户区的坐标（物理像素）；拿不到时返回 None
+pub fn cursor_client() -> Option<(i32, i32)> {
+    let h = main_hwnd();
+    if h.is_null() {
+        return None;
+    }
+    unsafe {
+        let mut p = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut p) == 0 {
+            return None;
+        }
+        if ScreenToClient(h, &mut p) == 0 {
+            return None;
+        }
+        Some((p.x, p.y))
+    }
+}
+
+/// 启动后主动提到前台：窗口已绘制但未激活时，首次点击会先被系统当作「激活」吞掉
+pub fn activate_main() -> bool {
+    let h = main_hwnd();
+    if h.is_null() {
+        return false;
+    }
+    unsafe {
+        ShowWindow(h, SW_SHOW);
+        BringWindowToTop(h);
+        // 直接 SetForegroundWindow 常被前台锁拒绝，先挂到当前前台线程再抢
+        let fg = GetForegroundWindow();
+        let mut ok = SetForegroundWindow(h) != 0;
+        if !ok && !fg.is_null() {
+            let fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+            let self_tid = GetCurrentThreadId();
+            if fg_tid != 0 && fg_tid != self_tid {
+                AttachThreadInput(self_tid, fg_tid, 1);
+                ok = SetForegroundWindow(h) != 0;
+                AttachThreadInput(self_tid, fg_tid, 0);
+            }
+        }
+        ok
     }
 }
 
