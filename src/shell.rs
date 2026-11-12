@@ -184,6 +184,7 @@ const WS_MAXIMIZEBOX: isize = 0x0001_0000;
 const WM_NCLBUTTONDOWN: UINT = 0x00A1;
 const HTCAPTION: isize = 2;
 const SW_MAXIMIZE: i32 = 3;
+const SW_MINIMIZE: i32 = 6;
 const SW_RESTORE: i32 = 9;
 const WS_EX_LAYERED: isize = 0x0008_0000;
 const LWA_ALPHA: DWORD = 0x2;
@@ -402,6 +403,8 @@ pub fn tray_ready() -> bool {
 }
 
 static FOUND: AtomicIsize = AtomicIsize::new(0);
+/// 找到一次就缓存，后台卫兵每 400ms 调用时不重复枚举窗口
+static CACHED: AtomicIsize = AtomicIsize::new(0);
 
 unsafe extern "system" fn find_main(h: HWND, _l: LPARAM) -> BOOL {
     let mut pid: DWORD = 0;
@@ -419,11 +422,19 @@ unsafe extern "system" fn find_main(h: HWND, _l: LPARAM) -> BOOL {
 
 /// 主窗口句柄（按当前进程 id + 可见且有标题的顶层窗口找）
 pub fn main_hwnd() -> HWND {
+    let cached = CACHED.load(Ordering::SeqCst);
+    if cached != 0 {
+        return cached as HWND;
+    }
     FOUND.store(0, Ordering::SeqCst);
     unsafe {
         EnumWindows(find_main, 0);
     }
-    FOUND.load(Ordering::SeqCst) as HWND
+    let h = FOUND.load(Ordering::SeqCst);
+    if h != 0 {
+        CACHED.store(h, Ordering::SeqCst);
+    }
+    h as HWND
 }
 
 pub fn focus_main() {
@@ -496,12 +507,24 @@ pub fn is_maximized() -> bool {
 
 /// 去掉系统标题栏与边框，只保留可缩放边缘（自绘顶栏接管）
 pub fn make_borderless() {
+    apply_borderless(false);
+}
+
+/// 只在系统样式被重新加回来时才修正，避免无谓的 FRAMECHANGED 闪烁
+pub fn ensure_borderless() {
+    apply_borderless(true);
+}
+
+fn apply_borderless(only_if_needed: bool) {
     let h = main_hwnd();
     if h.is_null() {
         return;
     }
     unsafe {
         let style = GetWindowLongPtrW(h, GWL_STYLE) as isize;
+        if only_if_needed && (style & (WS_CAPTION | WS_SYSMENU)) == 0 {
+            return;
+        }
         let keep = style & !(WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
         SetWindowLongPtrW(h, GWL_STYLE, keep | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX);
         SetWindowPos(
@@ -513,6 +536,38 @@ pub fn make_borderless() {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
         );
+    }
+}
+
+/// 后台卫兵：winit 在 set_size / set_maximized / 迷你进出等路径会按它记录的初始样式
+/// 重设 GWL_STYLE，把 WS_CAPTION 连同系统按钮一起加回来。这里低频巡检，
+/// 只在真的被加回来时再剥一次（不产生常驻动画，也不碰绘制）。
+pub fn start_borderless_guard() {
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let h = main_hwnd();
+            if h.is_null() {
+                continue;
+            }
+            unsafe {
+                if IsWindowVisible(h) == 0 {
+                    continue;
+                }
+            }
+            ensure_borderless();
+        }
+    });
+}
+
+/// 系统最小化（与活动窗口按钮一致的真正最小化，不是切迷你窗）
+pub fn minimize_main() {
+    let h = main_hwnd();
+    if h.is_null() {
+        return;
+    }
+    unsafe {
+        ShowWindow(h, SW_MINIMIZE);
     }
 }
 
@@ -540,6 +595,8 @@ pub fn toggle_maximize() {
         } else {
             ShowWindow(h, SW_MAXIMIZE);
         }
+        // 最大化/还原会触发 winit 重设窗口样式，立刻补一次（卫兵 400ms 内也会兜底）
+        ensure_borderless();
     }
 }
 

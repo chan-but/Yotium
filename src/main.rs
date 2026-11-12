@@ -61,8 +61,8 @@ fn route_cols(route: i32) -> usize {
 const LIST_WIN_ROWS: usize = 11 + 2 * BUFFER_ROWS;
 /// 搜索结果最多取这么多条（滚动条与播放队列都基于它）
 const SEARCH_LIMIT: usize = 500;
-/// 黑胶转速（度/秒）：26°/s ≈ 13.8 秒一圈，比 33⅓ rpm 的 200°/s 明显更慢
-const VINYL_DEG_PER_SEC: f32 = 26.0;
+/// 黑胶转速（度/秒）：18°/s ≈ 20 秒一圈，比 33⅓ rpm 的 200°/s 明显更慢，但一眼能看出在转
+const VINYL_DEG_PER_SEC: f32 = 18.0;
 
 /// 列表里一行指向的对象
 #[derive(Clone, PartialEq)]
@@ -2232,8 +2232,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let st = state.clone();
         let app2 = app.clone_strong();
         app.on_volume_changed(move |v| {
-            if let Some(engine) = st.borrow().engine.as_ref() {
-                engine.set_volume(v);
+            // 必须回写 UI 的 volume：滑条的打点位置与百分比都读这个值，
+            // 只改引擎会让拖动看起来「完全没反应」。
+            let v = v.clamp(0.0, 1.0);
+            app2.set_volume(v);
+            {
+                let engine = st.borrow().engine.as_ref().map(|e| e.clone());
+                if let Some(engine) = engine {
+                    engine.set_volume(v);
+                }
             }
             // 拖动滑条离开 0 就解除静音标记
             if v > 0.001 && app2.get_muted() {
@@ -2380,6 +2387,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 shell::drag_window();
             }
             let _ = &app2;
+        });
+    }
+    // ---- 自绘标题栏：系统最小化（迷你模式是另一个按钮） ----
+    {
+        app.on_window_minimize(move || {
+            dlog("WIN_MINIMIZE");
+            shell::minimize_main();
         });
     }
     // ---- 自绘标题栏：关闭（按设置走托盘/退出） ----
@@ -3111,6 +3125,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         slint::Timer::single_shot(Duration::from_millis(120), move || {
             shell::make_borderless();
             shell::set_dark_titlebar();
+            // winit 之后仍可能按初始样式把系统按钮加回来，起一个低频卫兵兜底
+            shell::start_borderless_guard();
             // 无边框后客户区尺寸才等于窗口尺寸，重新记录普通模式的还原尺寸
             let sz = app2.window().size();
             st.borrow_mut().normal_size = (sz.width, sz.height);
@@ -3285,9 +3301,11 @@ fn toggle_mini(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 if !a.get_mini() {
                     a.window().set_size(back);
                     a.window().set_position(slint::PhysicalPosition::new(saved_pos.0, saved_pos.1));
+                    shell::ensure_borderless();
                 }
             }
         });
+        shell::ensure_borderless();
         dlog(&format!(
             "MINI off size={}x{} pos={},{} max={restore_max}",
             saved_size.0, saved_size.1, saved_pos.0, saved_pos.1
@@ -3324,9 +3342,11 @@ fn toggle_mini(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 if a.get_mini() {
                     a.window().set_size(ms);
                     a.window().set_position(cur_pos);
+                    shell::ensure_borderless();
                 }
             }
         });
+        shell::ensure_borderless();
         dlog(&format!(
             "MINI on from={}x{} pos={},{} max={was_max} → {}x{}",
             cur_size.width, cur_size.height, cur_pos.x, cur_pos.y, ms.width, ms.height

@@ -347,6 +347,18 @@ component IPrev inherits Icon {
 component INext inherits Icon {
     commands: "M5 4l10 8-10 8V4M19 4v16";
 }
+// 黑胶/封面切换：双圆环
+component IVinyl inherits Icon {
+    commands: "M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18M12 8.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 1 1 0-7";
+}
+// 迷你窗展开：四角外扩
+component IExpand inherits Icon {
+    commands: "M9 4H4v5M15 20h5v-5M15 4h5v5M9 20H4v-5";
+}
+// 迷你窗本体
+component IMiniWin inherits Icon {
+    commands: "M4 5h16v14H4zM4 9h16M13 13h5v4h-5z";
+}
 
 // 控制条图标按钮：kind 决定图形，悬停态在组件内部完成（避免跨作用域取 id）
 component CtrlBtn inherits Rectangle {
@@ -1501,17 +1513,22 @@ component MiniBar inherits Rectangle {
         INext { x: 4px; y: 4px; icon-size: 18px; tint: #d0d0de; }
         mb_next := TouchArea { clicked => { root.next(); } }
     }
-    // 展开：回到主窗口尺寸与位置
+    // 展开：回到主窗口尺寸与位置（纯图标，不显示文字）
     Rectangle {
-        x: parent.width - 82px;
+        x: parent.width - 60px;
         y: 88px;
-        width: 70px;
+        width: 28px;
         height: 26px;
-        border-radius: 999px;
+        border-radius: 13px;
         border-width: 1px;
         border-color: mb_expand.has-hover ? #ffffff29 : #ffffff14;
         background: mb_expand.has-hover ? #ffffff0d : transparent;
-        Text { text: "展开"; color: mb_expand.has-hover ? #f0f0f5 : #9a9ab0; font-size: 12px; width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; }
+        IExpand {
+            x: 5px;
+            y: 4px;
+            icon-size: 18px;
+            tint: mb_expand.has-hover ? #f0f0f5 : #9a9ab0;
+        }
         mb_expand := TouchArea { clicked => { root.expand(); } }
     }
 }
@@ -2324,6 +2341,8 @@ export component AppWindow inherits Window {
     callback cover-mode-toggled();
     // 播放页歌词的手动滚动偏移（相对当前行居中位置；0 = 跟随）
     in-out property <length> lyric-offset: 0px;
+    /// 当前鼠标悬停的歌词行（-1 表示没有），用于绘制悬浮框
+    in-out property <int> lyric-hover: -1;
     // 是否处于「用户手动滚动」状态（播放中 5 秒无操作后自动解除）
     in-out property <bool> lyric-free: false;
     animate lyric-offset { duration: 220ms; easing: ease-out; }
@@ -2405,6 +2424,8 @@ export component AppWindow inherits Window {
     /// 定位：把当前播放曲目滚到视野内（各列表页可用）
     callback window-drag();
     callback window-close();
+    /// 系统最小化（区别于迷你模式）
+    callback window-minimize();
     callback immersive-toggle();
     callback locate-requested();
     /// 需要高亮定位的行（曲目 id，0 = 无），由 Rust 侧定时清除
@@ -2639,7 +2660,13 @@ export component AppWindow inherits Window {
 
             HorizontalLayout {
                 spacing: 2px;
-                WinBtn { icon: "M5 12h14"; clicked => { root.mini-toggle(); } }
+                // 系统最小化（真正的窗口最小化，不是进迷你窗）
+                WinBtn { icon: "M5 12h14"; clicked => { root.window-minimize(); } }
+                // 迷你播放器：独立按钮
+                WinBtn {
+                    icon: "M4 5h16v14H4zM4 9h16M13 13h5v4h-5z";
+                    clicked => { root.mini-toggle(); }
+                }
                 WinBtn {
                     icon: root.immersive ? "M9 4H4v5M15 20h5v-5M15 4h5v5M9 20H4v-5" : "M4 9V4h5M20 15v5h-5M20 9V4h-5M4 15v5h5";
                     clicked => { root.immersive-toggle(); }
@@ -2928,13 +2955,13 @@ export component AppWindow inherits Window {
                         vertical-stretch: 1;
                         background: transparent;
 
-                        // 模式 A：黑胶唱片（随播放旋转）
+                        // 模式 A：黑胶唱片（随播放旋转）——外径收小、中心内圈放大
                         if root.cover-mode == 0 : Rectangle {
-                            width: 320px;
-                            height: 320px;
-                            x: (parent.width - 320px) / 2;
-                            y: (parent.height - 320px) / 2 - 16px;
-                            border-radius: 160px;
+                            width: 300px;
+                            height: 300px;
+                            x: (parent.width - 300px) / 2;
+                            y: (parent.height - 300px) / 2 - 24px;
+                            border-radius: 150px;
                             background: @linear-gradient(135deg, root.now-accent-deep 0%, #0f0f15 55%, #171120 100%);
                             border-width: 1px;
                             border-color: #ffffff14;
@@ -2942,41 +2969,33 @@ export component AppWindow inherits Window {
 
                             Rectangle {
                                 x: 6px; y: 6px;
-                                width: 308px; height: 308px;
-                                border-radius: 154px;
+                                width: 288px; height: 288px;
+                                border-radius: 144px;
                                 border-width: 1px;
                                 border-color: #ffffff10;
                                 background: transparent;
                             }
                             Rectangle {
-                                x: 22px; y: 22px;
-                                width: 276px; height: 276px;
-                                border-radius: 138px;
+                                x: 20px; y: 20px;
+                                width: 260px; height: 260px;
+                                border-radius: 130px;
                                 border-width: 1px;
                                 border-color: #ffffff09;
                                 background: transparent;
                             }
                             Rectangle {
-                                x: 38px; y: 38px;
-                                width: 244px; height: 244px;
-                                border-radius: 122px;
-                                border-width: 1px;
-                                border-color: #ffffff09;
-                                background: transparent;
-                            }
-                            Rectangle {
-                                x: 54px; y: 54px;
-                                width: 212px; height: 212px;
-                                border-radius: 106px;
+                                x: 34px; y: 34px;
+                                width: 232px; height: 232px;
+                                border-radius: 116px;
                                 border-width: 1px;
                                 border-color: #ffffff09;
                                 background: transparent;
                             }
 
                             Rectangle {
-                                x: 70px; y: 70px;
-                                width: 180px; height: 180px;
-                                border-radius: 90px;
+                                x: 52px; y: 52px;
+                                width: 196px; height: 196px;
+                                border-radius: 98px;
                                 clip: true;
                                 background: #191921;
 
@@ -2989,14 +3008,14 @@ export component AppWindow inherits Window {
                             }
 
                             Rectangle {
-                                x: 155px; y: 92px;
+                                x: 145px; y: 86px;
                                 width: 10px; height: 16px;
                                 border-radius: 5px;
                                 background: #ffffffb8;
                             }
 
                             Rectangle {
-                                x: 157px; y: 157px;
+                                x: 147px; y: 147px;
                                 width: 6px; height: 6px;
                                 border-radius: 3px;
                                 background: #08080b;
@@ -3064,12 +3083,66 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // 封面 / 黑胶 视图切换
-                        Capsule {
-                            x: (parent.width - self.width) / 2;
-                            y: parent.height - 36px;
-                            label: root.cover-mode == 0 ? "封面视图" : "黑胶视图";
-                            clicked => { root.cover-mode-toggled(); }
+                        // 黑胶模式下曲名/艺人/专辑放在唱片下方（不再出现在歌词上方）
+                        if root.cover-mode == 0 : Text {
+                            x: 0;
+                            y: (parent.height - 300px) / 2 + 282px;
+                            width: parent.width;
+                            height: 26px;
+                            text: root.now-title;
+                            color: #f7f5ff;
+                            font-size: 18px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                            wrap: no-wrap;
+                            vertical-alignment: center;
+                        }
+                        if root.cover-mode == 0 : Text {
+                            x: 0;
+                            y: (parent.height - 300px) / 2 + 310px;
+                            width: parent.width;
+                            height: 20px;
+                            text: root.now-artist;
+                            color: #b4aed2;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                            wrap: no-wrap;
+                            vertical-alignment: center;
+                        }
+                        if root.cover-mode == 0 : Text {
+                            x: 0;
+                            y: (parent.height - 300px) / 2 + 328px;
+                            width: parent.width;
+                            height: 18px;
+                            text: root.now-album;
+                            color: #726c8c;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                            wrap: no-wrap;
+                            vertical-alignment: center;
+                        }
+
+                        // 封面 / 黑胶 视图切换：双圆环图标按钮（无文字）
+                        Rectangle {
+                            x: (parent.width - 34px) / 2;
+                            y: (parent.height - 300px) / 2 + 356px;
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 17px;
+                            border-width: 1px;
+                            border-color: cm_touch.has-hover ? #ffffff29 : #ffffff14;
+                            background: cm_touch.has-hover ? #ffffff0d : transparent;
+
+                            IVinyl {
+                                x: 8px;
+                                y: 8px;
+                                icon-size: 18px;
+                                tint: root.cover-mode == 0 ? #c0b4ff : #9a9ab0;
+                            }
+                            cm_touch := TouchArea { clicked => { root.cover-mode-toggled(); } }
                         }
                     }
 
@@ -3090,35 +3163,7 @@ export component AppWindow inherits Window {
                             Capsule { label: "最近播放"; clicked => { root.open-recents(); } }
                         }
 
-                        // 黑胶模式才在右上显示曲目信息；封面模式的信息在左侧封面下方
-                        if root.cover-mode == 0 : Text {
-                            text: "正在播放";
-                            color: #8b7fc0;
-                            font-size: 10px;
-                            letter-spacing: 3px;
-                        }
-                        if root.cover-mode == 0 : Text {
-                            text: root.now-title;
-                            color: #f7f5ff;
-                            font-size: 20px;
-                            font-weight: 700;
-                            overflow: elide;
-                            wrap: no-wrap;
-                        }
-                        if root.cover-mode == 0 : Text {
-                            text: root.now-artist;
-                            color: #b4aed2;
-                            font-size: 13px;
-                            overflow: elide;
-                            wrap: no-wrap;
-                        }
-                        if root.cover-mode == 0 : Text {
-                            text: root.now-album;
-                            color: #726c8c;
-                            font-size: 11px;
-                            overflow: elide;
-                            wrap: no-wrap;
-                        }
+                        // 曲名/艺人已移到左侧黑胶（或大封面）下方，歌词上方不再重复
                         if root.lyric-note != "" : Text {
                             text: root.lyric-note;
                             color: #9a90c0;
@@ -3132,8 +3177,8 @@ export component AppWindow inherits Window {
                             vertical-stretch: 1;
                             // 歌词内容比可视区高，必须允许收缩，否则会把窗口最小高度撑大
                             min-height: 0px;
-                            border-radius: 12px;
-                            background: #0a0a0f59;
+                            // 不再垫黑色底：歌词直接坐在页面背景上
+                            background: transparent;
                             clip: true;
 
                             property <length> line-h: 36px;
@@ -3171,17 +3216,26 @@ export component AppWindow inherits Window {
                                         width: 100%;
                                         height: 100%;
                                         text: line.text;
-                                        // 已唱过的行正常，未唱到的行轻微淡化，当前行高亮放大
+                                        // 层级：当前行最大最亮，已唱行中等，未唱行最弱
                                         color: i == root.lyric-index
-                                            ? #f8f4ff
-                                            : (i > root.lyric-index ? #6d6784 : #938caa);
-                                        font-size: i == root.lyric-index ? 17.5px : 14px;
+                                            ? #fbf7ff
+                                            : (i > root.lyric-index ? #5b5570 : #9a93b6);
+                                        font-size: i == root.lyric-index ? 19px : (i > root.lyric-index ? 13px : 14px);
+                                        font-weight: i == root.lyric-index ? 600 : 400;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
                                         overflow: elide;
                                         wrap: no-wrap;
                                     }
-                                    TouchArea {
+                                    line_touch := TouchArea {
+                                        // 悬停时把行号交给外层，由 lyric_box 内的浮层统一绘制（保证盖在歌词之上）
+                                        changed has-hover => {
+                                            if (self.has-hover) {
+                                                root.lyric-hover = i;
+                                            } else if (root.lyric-hover == i) {
+                                                root.lyric-hover = -1;
+                                            }
+                                        }
                                         clicked => {
                                             if (line.time >= 0.0) {
                                                 root.lyric-seek(line.time);
@@ -3189,11 +3243,13 @@ export component AppWindow inherits Window {
                                         }
                                         scroll-event(e) => {
                                             // 滚轮改的是「相对居中位置」的偏移量，边界夹在歌词可滚范围内
+                                            // delta-y 为正表示向上滚：滚轮向下（delta-y 为负）时偏移减小、
+                                            // 内容向上走，露出后面的歌词，与常见滚动方向一致
                                             root.lyric-offset = Math.max(
                                                 lyric_box.height - lyric_box.content-h - lyric_box.auto-y,
                                                 Math.min(
                                                     0px - lyric_box.auto-y,
-                                                    root.lyric-offset - e.delta-y
+                                                    root.lyric-offset + e.delta-y
                                                 )
                                             );
                                             // 通知后端：播放中 5 秒无操作后自动回到跟随
@@ -3209,6 +3265,35 @@ export component AppWindow inherits Window {
                                 font-size: 13px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
+                            }
+
+                            // 歌词行悬浮框：完整文本 + 时间；固定画在歌词之上，点该行即跳转
+                            if root.lyric-hover >= 0 && root.lyric-hover < root.lyrics.length : Rectangle {
+                                x: 24px;
+                                y: Math.max(0px, lyric_box.content-y + 18px + root.lyric-hover * 36px - 34px);
+                                width: lyric_box.width - 48px;
+                                height: 26px;
+                                border-radius: 13px;
+                                background: #23222e;
+                                border-width: 1px;
+                                border-color: #ffffff2e;
+
+                                Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: (root.lyrics[root.lyric-hover].time >= 0.0
+                                        ? Math.floor(root.lyrics[root.lyric-hover].time / 60) + ":"
+                                            + (Math.mod(root.lyrics[root.lyric-hover].time, 60) < 10 ? "0" : "")
+                                            + Math.floor(Math.mod(root.lyrics[root.lyric-hover].time, 60)) + "   "
+                                        : "")
+                                        + root.lyrics[root.lyric-hover].text;
+                                    color: #e9e3ff;
+                                    font-size: 11px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    wrap: no-wrap;
+                                }
                             }
                         }
                     }
@@ -3755,9 +3840,9 @@ export component AppWindow inherits Window {
         background: root.cfg-theme == 1 ? #050506 : #0f0f17;
 
         Rectangle {
-            x: 12px;
+            x: 48px;
             y: 7px;
-            width: parent.width - 24px;
+            width: parent.width - 96px;
             height: 74px;
             border-radius: 999px;
             background: root.cfg-theme == 1 ? #121217 : #17171f;
@@ -3863,10 +3948,10 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ---- 左：当前曲目缩略图 + 曲名/艺人 ----
+            // ---- 左：当前曲目缩略图 + 曲名/艺人（与中心控制组同一水平中线 y=50） ----
             Rectangle {
-                x: 14px;
-                y: 28px;
+                x: 26px;
+                y: 30px;
                 width: 40px;
                 height: 40px;
                 border-radius: 10px;
@@ -3889,10 +3974,10 @@ export component AppWindow inherits Window {
                 }
             }
             Text {
-                x: 64px;
-                y: 33px;
+                x: 76px;
+                y: 36px;
                 width: 140px;
-                height: 14px;
+                height: 13px;
                 text: root.now-title;
                 color: #f0f0f5;
                 font-size: 12px;
@@ -3901,8 +3986,8 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
             }
             Text {
-                x: 64px;
-                y: 48px;
+                x: 76px;
+                y: 50px;
                 width: 140px;
                 height: 13px;
                 text: root.now-artist;
@@ -3913,10 +3998,10 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
             }
             now_hover := TouchArea {
-                x: 10px;
-                y: 24px;
-                width: 200px;
-                height: 46px;
+                x: 20px;
+                y: 26px;
+                width: 210px;
+                height: 48px;
                 clicked => { root.open-now(); }
             }
 
@@ -3990,12 +4075,12 @@ export component AppWindow inherits Window {
                 clicked => { root.queue-toggle(); }
             }
 
-            // ---- 右：播放动作 ｜ 音量 ----
+            // ---- 右：播放动作 ｜ 音量（与中心控制组同一水平中线 y=50） ----
             HorizontalLayout {
                 x: 0;
-                y: 24px;
+                y: 35px;
                 width: 100%;
-                height: 48px;
+                height: 30px;
                 alignment: end;
                 padding-right: 18px;
                 spacing: 8px;
@@ -4025,12 +4110,12 @@ export component AppWindow inherits Window {
                 // 音量滑条：加长到 128，悬停显示百分比
                 vol_box := Rectangle {
                     width: 128px;
-                    height: 22px;
+                    height: 30px;
                     background: transparent;
                     property <float> v: root.muted ? 0.0 : root.volume;
                     Rectangle {
                         x: 4px;
-                        y: 9px;
+                        y: 13px;
                         width: parent.width - 8px;
                         height: 4px;
                         border-radius: 2px;
@@ -4038,7 +4123,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         x: 4px;
-                        y: 9px;
+                        y: 13px;
                         width: (parent.width - 8px) * v;
                         height: 4px;
                         border-radius: 2px;
@@ -4046,7 +4131,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle {
                         x: 4px + (parent.width - 8px) * v - 5px;
-                        y: 7px;
+                        y: 10px;
                         width: 10px;
                         height: 10px;
                         border-radius: 5px;
@@ -4073,7 +4158,7 @@ export component AppWindow inherits Window {
                 // 百分比：固定槽位，避免悬停时布局跳动
                 Rectangle {
                     width: 34px;
-                    height: 20px;
+                    height: 30px;
                     background: transparent;
                     Text {
                         width: 100%;
