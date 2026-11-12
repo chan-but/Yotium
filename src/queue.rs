@@ -1,0 +1,230 @@
+//! 播放队列：列表顺序、随机播放、循环模式。
+//!
+//! 队列只存 track id，真正的元数据仍从 DB 按需取，避免队列里复制一份字符串。
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Repeat {
+    Off,
+    All,
+    One,
+}
+
+impl Repeat {
+    pub fn code(self) -> i32 {
+        match self {
+            Repeat::Off => 0,
+            Repeat::All => 1,
+            Repeat::One => 2,
+        }
+    }
+
+    pub fn from_code(c: i32) -> Self {
+        match c {
+            0 => Repeat::Off,
+            2 => Repeat::One,
+            _ => Repeat::All,
+        }
+    }
+}
+
+pub struct Queue {
+    /// 曲库顺序（横向列表的下标与它一致）
+    pub ids: Vec<i64>,
+    /// 实际播放顺序：ids 的下标排列
+    order: Vec<usize>,
+    pos: usize,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    rng: u64,
+}
+
+impl Queue {
+    pub fn new() -> Self {
+        Self {
+            ids: Vec::new(),
+            order: Vec::new(),
+            pos: 0,
+            shuffle: false,
+            repeat: Repeat::All,
+            rng: 0x9E37_79B9_7F4A_7C15,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn current(&self) -> Option<i64> {
+        self.order.get(self.pos).map(|&i| self.ids[i])
+    }
+
+    /// 当前曲目在曲库顺序中的下标（用于列表高亮）
+    pub fn current_id_index(&self) -> Option<usize> {
+        self.order.get(self.pos).copied()
+    }
+
+    /// 曲库变化时同步 id 列表；内容一致时不动（不打断正在播放的顺序）
+    pub fn sync_ids(&mut self, ids: Vec<i64>) {
+        if ids == self.ids {
+            return;
+        }
+        let cur = self.current();
+        self.ids = ids;
+        self.order = (0..self.ids.len()).collect();
+        self.pos = cur
+            .and_then(|c| self.ids.iter().position(|&x| x == c))
+            .unwrap_or(0);
+        if self.shuffle && !self.order.is_empty() {
+            self.shuffle_from_current();
+        }
+    }
+
+    pub fn jump_to_id(&mut self, id: i64) -> bool {
+        match self.order.iter().position(|&i| self.ids[i] == id) {
+            Some(p) => {
+                self.pos = p;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_shuffle(&mut self, on: bool) {
+        if on == self.shuffle {
+            return;
+        }
+        self.shuffle = on;
+        if on {
+            self.shuffle_from_current();
+        } else {
+            let cur = self.order.get(self.pos).copied();
+            self.order = (0..self.ids.len()).collect();
+            self.pos = cur.unwrap_or(0);
+        }
+    }
+
+    /// 打乱顺序，把当前曲目留在队首，保证 next 立刻换到别的曲目
+    fn shuffle_from_current(&mut self) {
+        let n = self.order.len();
+        if n <= 1 {
+            self.pos = 0;
+            return;
+        }
+        let cur = self.order[self.pos];
+        let mut rest: Vec<usize> = self.order.iter().copied().filter(|&x| x != cur).collect();
+        for i in (1..rest.len()).rev() {
+            let j = (self.next_rand() % (i as u64 + 1)) as usize;
+            rest.swap(i, j);
+        }
+        let mut order = Vec::with_capacity(n);
+        order.push(cur);
+        order.extend(rest);
+        self.order = order;
+        self.pos = 0;
+    }
+
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
+    }
+
+    /// 下一首。auto=true 表示是自然播完触发（受单曲循环影响）
+    pub fn next(&mut self, auto: bool) -> Option<i64> {
+        if self.ids.is_empty() {
+            return None;
+        }
+        if auto && self.repeat == Repeat::One {
+            return self.current();
+        }
+        if self.pos + 1 < self.order.len() {
+            self.pos += 1;
+            return self.current();
+        }
+        if self.repeat == Repeat::Off {
+            return None;
+        }
+        self.pos = 0;
+        self.current()
+    }
+
+    pub fn prev(&mut self) -> Option<i64> {
+        if self.ids.is_empty() {
+            return None;
+        }
+        if self.pos == 0 {
+            self.pos = self.order.len() - 1;
+        } else {
+            self.pos -= 1;
+        }
+        self.current()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q(n: i64) -> Queue {
+        let mut q = Queue::new();
+        q.set_shuffle(false);
+        q.sync_ids((0..n).collect());
+        q.jump_to_id(0);
+        q
+    }
+
+    #[test]
+    fn repeat_off_stops_at_end() {
+        let mut q = q(3);
+        q.repeat = Repeat::Off;
+        assert_eq!(q.next(true), Some(1));
+        assert_eq!(q.next(true), Some(2));
+        assert_eq!(q.next(true), None);
+    }
+
+    #[test]
+    fn repeat_all_wraps() {
+        let mut q = q(3);
+        q.repeat = Repeat::All;
+        q.next(true);
+        q.next(true);
+        assert_eq!(q.next(true), Some(0));
+    }
+
+    #[test]
+    fn repeat_one_repeats_only_on_auto() {
+        let mut q = q(3);
+        q.repeat = Repeat::One;
+        q.jump_to_id(1);
+        assert_eq!(q.next(true), Some(1));
+        assert_eq!(q.next(false), Some(2));
+    }
+
+    #[test]
+    fn shuffle_visits_every_track_once_then_wraps() {
+        let mut q = q(50);
+        q.set_shuffle(true);
+        let start = q.current().unwrap();
+        let mut seen = vec![start];
+        for _ in 0..49 {
+            seen.push(q.next(true).unwrap());
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 50);
+        assert_eq!(q.next(true), Some(start));
+    }
+
+    #[test]
+    fn sync_ids_keeps_current_track() {
+        let mut q = q(5);
+        q.jump_to_id(3);
+        q.sync_ids(vec![0, 1, 2, 3]);
+        assert_eq!(q.current(), Some(3));
+        q.sync_ids(vec![0, 1, 2, 3, 9]);
+        assert_eq!(q.current(), Some(3));
+    }
+}

@@ -1,0 +1,3999 @@
+import { LineEdit, Slider } from "std-widgets.slint";
+
+export struct RowItem {
+    title: string,
+    sub: string,
+    album: string,
+    duration-text: string,
+    cover: image,
+    has-cover: bool,
+    is-current: bool,
+    is-fav: bool,
+    is-selected: bool,
+}
+
+export struct LrcPickItem {
+    title: string,
+    artist: string,
+    album: string,
+    duration: string,
+    synced: bool,
+}
+
+export struct CoverPickItem {
+    label: string,
+    img: image,
+}
+
+export struct LyricItem {
+    text: string,
+    /// 该行对应的时间（秒）；-1 表示纯文本歌词，不可跳转
+    time: float,
+}
+
+// 统计页：Top 榜条目
+export struct StatTrack {
+    title: string,
+    artist: string,
+    plays: int,
+    dur: string,
+    cover: image,
+    has-cover: bool,
+}
+
+// 统计页：时间格子的一个单位（一天或一月）
+export struct HeatCell {
+    /// 0 无收听，1-4 由低到高
+    level: int,
+    /// 悬停时展示的明细文案
+    label: string,
+}
+
+// 统计页：时间格子的横轴刻度
+export struct HeatTick {
+    col: int,
+    label: string,
+}
+
+// ---------- 通用组件 ----------
+
+// 页容器：覆盖式切换，页本身硬切，过渡由 Rust 60Hz 驱动遮罩
+component Page inherits Rectangle {
+    in property <bool> active: false;
+
+    opacity: active ? 1.0 : 0.0;
+    visible: active;
+
+    @children
+}
+
+// 胶囊按钮：顶部导航与选项共用（对齐 Ycho 的胶囊层级：1px 描边 + 主色淡底）
+component Capsule inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <length> label-size: 12px;
+    /// 唯一主动作（如「播放全部」）：实色主色
+    in property <bool> primary: false;
+    callback clicked();
+
+    height: 28px;
+    width: cap_text.preferred-width + 28px;
+    border-radius: 999px;
+    border-width: 1px;
+    border-color: primary ? #8b7cff : (active ? #8b7cffa8 : (cap_touch.has-hover ? #ffffff29 : #ffffff14));
+    background: primary ? #8b7cff : (active ? #8b7cff2e : (cap_touch.has-hover ? #ffffff0d : transparent));
+
+    cap_text := Text {
+        width: 100%;
+        height: 100%;
+        text: label;
+        color: primary ? #ffffff : (active ? #d8d0ff : (cap_touch.has-hover ? #f0f0f5 : #9a9ab0));
+        font-size: label-size;
+        font-weight: active || primary ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    cap_touch := TouchArea {
+        clicked => { clicked(); }
+    }
+}
+
+// 排序下拉按钮：菜单由页面内的 SortMenu 叠加层渲染（避免原生浮层的点击偏移）
+component SortPicker inherits Rectangle {
+    in property <[string]> labels;
+    in property <int> index: 0;
+    in-out property <bool> open: false;
+    callback picked(int);
+    callback toggled();
+
+    height: 28px;
+    width: 108px;
+    border-radius: 999px;
+    border-width: 1px;
+    border-color: sp-touch.has-hover || open ? #ffffff29 : #ffffff14;
+    background: sp-touch.has-hover || open ? #ffffff0d : transparent;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 4px;
+        Text {
+            horizontal-stretch: 1;
+            text: labels.length > index && index >= 0 ? labels[index] : "排序";
+            color: sp-touch.has-hover || open ? #f0f0f5 : #9a9ab0;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Path {
+            width: 10px;
+            height: 10px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            stroke: #7a7a92;
+            stroke-width: 2px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            fill: transparent;
+            commands: "M6 9l6 6 6-6";
+        }
+    }
+
+    sp-touch := TouchArea {
+        clicked => { root.toggled(); }
+    }
+}
+
+// 排序下拉菜单：页面内叠加层，点击外部由页面遮罩关闭
+component SortMenu inherits Rectangle {
+    in property <[string]> labels;
+    in property <int> index: 0;
+    in property <bool> open: false;
+    callback picked(int);
+
+    width: 148px;
+    height: root.labels.length * 30px + 8px;
+    visible: open;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: #ffffff1f;
+    background: #1b1b24;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: #00000073;
+    drop-shadow-offset-y: 6px;
+
+    VerticalLayout {
+        padding: 4px;
+        for opt[idx] in root.labels : Rectangle {
+            height: 30px;
+            border-radius: 6px;
+            background: idx == root.index ? #8b7cff2e : (opt-touch.has-hover ? #ffffff0f : transparent);
+            Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: 100%;
+                text: opt;
+                color: idx == root.index ? #d8d0ff : #c6c6d4;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            opt-touch := TouchArea {
+                clicked => { root.picked(idx); }
+            }
+        }
+    }
+}
+
+// 排序方向按钮：正序↑ / 倒序↓，点一下翻转
+component SortDirButton inherits Rectangle {
+    in property <bool> desc: false;
+    callback toggled();
+
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    border-width: 1px;
+    border-color: sd-touch.has-hover ? #ffffff29 : #ffffff14;
+    background: sd-touch.has-hover ? #ffffff0d : transparent;
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: sd-touch.has-hover ? #f0f0f5 : #9a9ab0;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: root.desc ? "M12 4v15M5 12l7 7 7-7" : "M12 20V5M5 12l7-7 7 7";
+    }
+
+    sd-touch := TouchArea {
+        clicked => { root.toggled(); }
+    }
+}
+
+// 顶栏窗口按钮：统一 26×26 / 24 视框描边图标
+component WinBtn inherits Rectangle {
+    in property <string> icon;
+    in property <bool> danger: false;
+    callback clicked();
+
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: wb-touch.has-hover ? (danger ? #e5484d33 : #ffffff14) : transparent;
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: danger && wb-touch.has-hover ? #ff8b8f : (wb-touch.has-hover ? #f0f0f5 : #9a9ab0);
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: root.icon;
+    }
+
+    wb-touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// ---------- 线性图标：统一 24 视框 / 2 单位描边（视觉约 1.3px @16，与 Ycho 一致） ----------
+component Icon inherits Path {
+    in property <length> icon-size: 16px;
+    in property <color> tint: #9a9ab0;
+    in property <length> weight: 2px;
+
+    width: icon-size;
+    height: icon-size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: tint;
+    stroke-width: weight;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+}
+
+// 实心图标（播放 / 暂停）：fill 承担主体，stroke 只负责圆角收边
+component SolidIcon inherits Path {
+    in property <length> icon-size: 16px;
+    in property <color> tint: #f0f0f5;
+
+    width: icon-size;
+    height: icon-size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: tint;
+    stroke: tint;
+    stroke-width: 1.5px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+component IHeart inherits Icon {
+    commands: "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.29 1.51 4.04 3 5.5l7 7Z";
+}
+
+component IPlus inherits Icon {
+    commands: "M12 5v14M5 12h14";
+}
+component IMinus inherits Icon {
+    commands: "M5 12h14";
+}
+component ISearch inherits Icon {
+    commands: "M11 3a8 8 0 0 1 0 16 8 8 0 0 1 0-16M16.65 16.65L21 21";
+}
+component IChevronUp inherits Icon {
+    commands: "M6 15l6-6 6 6";
+}
+component IChevronDown inherits Icon {
+    commands: "M6 9l6 6 6-6";
+}
+component IChevronRight inherits Icon {
+    commands: "M9 6l6 6-6 6";
+}
+component IClose inherits Icon {
+    commands: "M18 6L6 18M6 6l12 12";
+}
+component ICheck inherits Icon {
+    commands: "M20 6L9 17l-5-5";
+}
+component IPen inherits Icon {
+    commands: "M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z";
+}
+component IList inherits Icon {
+    commands: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01";
+}
+component IMusic inherits Icon {
+    commands: "M9 18V6l10-2v12M9 18a2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1 5 0M19 16a2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1 5 0";
+}
+component IRepeat inherits Icon {
+    commands: "M17 1l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3";
+}
+component IShuffle inherits Icon {
+    commands: "M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5";
+}
+component IVolume inherits Icon {
+    commands: "M11 5L6 9H2v6h4l5 4V5ZM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13";
+}
+component IPlay inherits SolidIcon {
+    commands: "M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14Z";
+}
+component IPause inherits SolidIcon {
+    commands: "M8 4h1.4v16H8ZM14.6 4H16v16h-1.4Z";
+}
+component IPrev inherits Icon {
+    commands: "M19 20L9 12l10-8v16M5 4v16";
+}
+component INext inherits Icon {
+    commands: "M5 4l10 8-10 8V4M19 4v16";
+}
+
+// 控制条图标按钮：kind 决定图形，悬停态在组件内部完成（避免跨作用域取 id）
+component CtrlBtn inherits Rectangle {
+    /// 0 上一首 1 下一首 2 循环 3 随机 4 收藏 5 加入 6 减 7 加
+    in property <int> kind: 0;
+    in property <bool> on: false;
+    in property <length> btn-size: 30px;
+    callback clicked();
+
+    width: btn-size;
+    height: btn-size;
+    border-radius: btn-size / 2;
+    background: ctrl_touch.has-hover ? (on ? #8b7cff33 : #ffffff12) : (on ? #8b7cff1f : transparent);
+
+    // 外层 VerticalLayout 负责垂直居中，内层 HorizontalLayout 负责水平居中
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            if kind == 0 : IPrev { icon-size: 18px; tint: ctrl_touch.has-hover ? #ffffff : #d0d0de; }
+            if kind == 1 : INext { icon-size: 18px; tint: ctrl_touch.has-hover ? #ffffff : #d0d0de; }
+            if kind == 2 : IRepeat { icon-size: 15px; tint: on ? #c0b4ff : (ctrl_touch.has-hover ? #e2e2f2 : #8a8aa0); }
+            if kind == 3 : IShuffle { icon-size: 15px; tint: on ? #c0b4ff : (ctrl_touch.has-hover ? #e2e2f2 : #8a8aa0); }
+            if kind == 4 : IHeart { icon-size: 16px; tint: on ? #ff6b9d : (ctrl_touch.has-hover ? #c4c4d6 : #6a6a80); }
+            if kind == 5 : IPlus { icon-size: 16px; tint: ctrl_touch.has-hover ? #c4c4d6 : #6a6a80; }
+            if kind == 6 : IMinus { icon-size: 14px; tint: ctrl_touch.has-hover ? #f0f0f5 : #9a9ab0; }
+            if kind == 7 : IPlus { icon-size: 14px; tint: ctrl_touch.has-hover ? #f0f0f5 : #9a9ab0; }
+        }
+    }
+    ctrl_touch := TouchArea {
+        clicked => { clicked(); }
+    }
+}
+
+// 行内操作：同一 26×26 圆热区 + 同一套线性图标（kind 由调用方指定）
+component RowAction inherits Rectangle {
+    /// 0 编辑 1 收藏 2 加入歌单 3 上移 4 下移 5 移除
+    in property <int> kind: 0;
+    in property <bool> on: false;
+    callback clicked();
+
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: row_touch.has-hover ? (kind == 5 ? #2e1d25 : #ffffff12) : transparent;
+
+    if kind == 0 : IPen { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? #c4c4d6 : #6a6a80; }
+    if kind == 1 : IHeart { x: 6px; y: 6px; icon-size: 14px; tint: on ? #ff6b9d : (row_touch.has-hover ? #9a9ab4 : #5a5a70); }
+    if kind == 2 : IPlus { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? #c4c4d6 : #6a6a80; }
+    if kind == 3 : IChevronUp { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? #e2e2f2 : #8b8ba4; }
+    if kind == 4 : IChevronDown { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? #e2e2f2 : #8b8ba4; }
+    if kind == 5 : IClose { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? #ff8fa8 : #9a7a86; }
+
+    row_touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component EmptyHint inherits Text {
+    color: #55556a;
+    font-size: 13px;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+export struct PickItem {
+    name: string,
+    sub: string,
+}
+
+// 通用弹窗：选择歌单（列表）/ 输入文本 / 纯确认
+component Modal inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> title: "";
+    in property <string> hint: "";
+    /// 1 = 选择歌单列表，0 = 输入框或纯确认
+    in property <bool> is-picker: false;
+    in property <bool> show-input: false;
+    /// 输入框内容：由 AppWindow 双向绑定，回车/「确定」时由 Rust 读取
+    in-out property <string> edit-text: "";
+    in property <string> ok-label: "确定";
+    in property <bool> danger: false;
+    in property <[PickItem]> items;
+    callback ok();
+    callback pick(int);
+    callback cancel();
+
+    property <length> card-h: root.is-picker
+        ? 156px + Math.min(8, root.items.length) * 44px
+        : (root.show-input ? 214px : 186px);
+
+    visible: open;
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    background: #000000a8;
+    TouchArea { clicked => { root.cancel(); } }
+
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - root.card-h) / 2;
+        width: 380px;
+        height: root.card-h;
+        border-radius: 14px;
+        background: #16161d;
+        border-width: 1px;
+        border-color: #2c2c3a;
+
+        // 卡片本身不吃点击，避免穿透到遮罩关闭
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            Text { text: root.title; color: #f0f0f7; font-size: 15px; font-weight: 700; }
+            if root.hint != "" : Text {
+                text: root.hint;
+                color: #7b7b90;
+                font-size: 11px;
+                wrap: word-wrap;
+                max-height: 46px;
+                overflow: elide;
+            }
+
+            if root.show-input : Rectangle {
+                height: 36px;
+                border-radius: 8px;
+                background: #0f0f15;
+                border-width: 1px;
+                border-color: #2c2c3a;
+
+                TextInput {
+                    x: 10px;
+                    y: 5px;
+                    width: parent.width - 20px;
+                    height: parent.height - 10px;
+                    text <=> root.edit-text;
+                    color: #e8e8f2;
+                    font-size: 13px;
+                    single-line: true;
+                    accepted => { root.ok(); }
+                }
+            }
+
+            if root.is-picker : Rectangle {
+                height: Math.min(8, root.items.length) * 44px;
+                background: transparent;
+                clip: true;
+
+                Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: self.width;
+                    content-height: Math.max(self.height, root.items.length * 44px);
+
+                    for it[i] in root.items : Rectangle {
+                        y: i * 44px;
+                        width: parent.width;
+                        height: 40px;
+                        border-radius: 8px;
+                        background: it_touch.has-hover ? #222230 : transparent;
+
+                        Text {
+                            x: 8px;
+                            y: 4px;
+                            width: parent.width - 16px;
+                            height: 18px;
+                            text: it.name;
+                            color: #dedee9;
+                            font-size: 13px;
+                            overflow: elide;
+                            wrap: no-wrap;
+                        }
+                        Text {
+                            x: 8px;
+                            y: 22px;
+                            width: parent.width - 16px;
+                            height: 14px;
+                            text: it.sub;
+                            color: #6d6d82;
+                            font-size: 11px;
+                        }
+                        it_touch := TouchArea {
+                            clicked => { root.pick(i); }
+                        }
+                    }
+                }
+            }
+            if root.is-picker : Text {
+                height: 18px;
+                text: "没有合适的？点「新建歌单」";
+                color: #55556a;
+                font-size: 11px;
+            }
+
+            Rectangle { vertical-stretch: 1; background: transparent; }
+
+            HorizontalLayout {
+                height: 30px;
+                spacing: 10px;
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+                Capsule { label: "取消"; clicked => { root.cancel(); } }
+                if root.is-picker : Capsule {
+                    label: "新建歌单";
+                    clicked => { root.pick(-1); }
+                }
+                if !root.is-picker : Capsule {
+                    label: root.ok-label;
+                    active: root.danger;
+                    clicked => { root.ok(); }
+                }
+            }
+        }
+    }
+}
+
+// ---------- 虚拟化行列表 ----------
+// 只给窗口内的行生成元素与纹理；窗口由 Rust 按滚动位置重设。
+// mode: 0 歌曲、1 专辑、2 艺人、3 歌单
+component RowList inherits Rectangle {
+    in property <[RowItem]> items;
+    in property <int> start: 0;
+    in property <int> total: 0;
+    in property <int> mode: 0;
+    /// 歌单内管理模式：显示 ↑ ↓ ✕，替代 ♥ 与 +
+    in property <bool> editable: false;
+    /// 批量选择模式：左侧显示勾选框，隐藏行内操作按钮
+    in property <bool> select-mode: false;
+    /// 是否显示行内「标签编辑」按钮（详情/搜索页没有接这条回调）
+    in property <bool> row-edit-enabled: false;
+    in-out property <length> scroll-y: 0px;
+
+    callback row-clicked(int);
+    callback row-fav(int);
+    callback row-add(int);
+    callback row-up(int);
+    callback row-down(int);
+    callback row-remove(int);
+    callback row-edit(int);
+
+    clip: true;
+    background: transparent;
+
+    view := Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-y <=> root.scroll-y;
+        content-width: self.width;
+        content-height: Math.max(self.height, (root.mode == 0 ? root.total : Math.floor((root.total + 1) / 2)) * self.cell-h + 10px);
+
+        property <length> cell-h: root.mode == 0 ? 56px : 76px;
+        /// 专辑 / 艺人卡片为双列；窗口起点由 Rust 对齐到偶数，故列号可直接用本地索引
+        property <length> card-w: (self.width - 12px) / 2;
+
+        for row[i] in root.items : Rectangle {
+            x: root.mode == 0 ? 0px : Math.mod(i, 2) * (view.card-w + 12px);
+            y: root.mode == 0 ? (4px + (root.start + i) * view.cell-h) : (4px + Math.floor(i / 2) * view.cell-h);
+            width: root.mode == 0 ? view.width : view.card-w;
+            height: root.mode == 0 ? view.cell-h - 4px : 64px;
+            border-radius: root.mode == 0 ? 8px : 12px;
+            border-width: root.mode == 0 ? 0px : 1px;
+            border-color: row_hover.has-hover ? #8b7cff5c : (row.is-current ? #8b7cffa8 : #ffffff0f);
+            background: root.mode == 0
+                ? (row_hover.has-hover ? #ffffff0d : (row.is-current ? #8b7cff1a : (row.is-selected ? #8b7cff2e : transparent)))
+                : (row_hover.has-hover ? #17171f : (row.is-current ? #8b7cff24 : #12121a));
+
+            row_hover := TouchArea {
+                clicked => { root.row-clicked(root.start + i); }
+            }
+
+            // 当前播放行：左侧 2px 主色竖条（不参与动画）
+            if row.is-current : Rectangle {
+                x: 0;
+                y: 12px;
+                width: 2px;
+                height: 28px;
+                border-radius: 1px;
+                background: #8b7cff;
+            }
+
+            if root.mode == 0 && !root.select-mode : Text {
+                x: 10px;
+                y: 0;
+                width: 34px;
+                height: 100%;
+                text: root.start + i + 1;
+                color: row.is-current ? #b4a6ff : #5a5a70;
+                font-size: 12px;
+                horizontal-alignment: end;
+                vertical-alignment: center;
+            }
+
+            // 多选勾选框
+            if root.mode == 0 && root.select-mode : Rectangle {
+                x: 14px;
+                y: 18px;
+                width: 20px;
+                height: 20px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: row.is-selected ? #8b7cff : #3a3a4c;
+                background: row.is-selected ? #8b7cff : transparent;
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    visible: row.is-selected;
+                    ICheck { icon-size: 12px; tint: #ffffff; weight: 2.6px; }
+                }
+            }
+
+            Rectangle {
+                x: root.mode == 0 ? 56px : 12px;
+                y: root.mode == 0 ? 9px : 10px;
+                width: root.mode == 0 ? 38px : 44px;
+                height: root.mode == 0 ? 38px : 44px;
+                border-radius: root.mode == 2 ? (root.mode == 0 ? 19px : 22px) : (root.mode == 0 ? 8px : 10px);
+                background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                clip: true;
+
+                if root.mode == 3 : IList { x: 11px; y: 11px; icon-size: 16px; tint: #3f3f52; }
+                if root.mode != 3 : IMusic { x: 11px; y: 11px; icon-size: 16px; tint: #3f3f52; }
+                Image {
+                    source: row.cover;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: cover;
+                }
+            }
+
+            Text {
+                x: root.mode == 0 ? 106px : 68px;
+                y: root.mode == 0 ? 9px : 13px;
+                width: parent.width - (root.mode == 0 ? 466px : 108px);
+                height: 18px;
+                text: row.title;
+                color: row.is-current ? #c9b9ff : #f0f0f5;
+                font-size: 14px;
+                overflow: elide;
+                wrap: no-wrap;
+            }
+            Text {
+                x: root.mode == 0 ? 106px : 68px;
+                y: root.mode == 0 ? 28px : 33px;
+                width: parent.width - (root.mode == 0 ? 466px : 108px);
+                height: 16px;
+                text: row.sub;
+                color: #7a7a92;
+                font-size: 12px;
+                overflow: elide;
+                wrap: no-wrap;
+            }
+
+            // 卡片行（专辑 / 艺人）：右侧箭头提示可进入
+            if root.mode != 0 : IChevronRight {
+                x: parent.width - 34px;
+                y: (parent.height - 16px) / 2;
+                icon-size: 16px;
+                tint: row_hover.has-hover ? #c0b4ff : #4a4a5e;
+            }
+
+            if root.mode == 0 : Text {
+                x: parent.width - 344px;
+                y: 0;
+                width: 180px;
+                height: 100%;
+                text: row.album;
+                color: #7a7a92;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+                wrap: no-wrap;
+            }
+            if root.mode == 0 : Text {
+                x: parent.width - 176px;
+                y: 0;
+                width: 58px;
+                height: 100%;
+                text: row.duration-text;
+                color: #6a6a80;
+                font-size: 12px;
+                horizontal-alignment: end;
+                vertical-alignment: center;
+            }
+
+            // 右侧操作簇：三格等距（26 热区 + 6 间隔），右缘统一留 16px
+            if root.mode == 0 && !root.editable && !root.select-mode && root.row-edit-enabled : RowAction {
+                x: parent.width - 106px;
+                y: 13px;
+                kind: 0;
+                clicked => { root.row-edit(root.start + i); }
+            }
+
+            // 收藏 / 加入歌单（仅歌曲行，非歌单管理模式）
+            if root.mode == 0 && !root.editable : RowAction {
+                x: parent.width - 74px;
+                y: 13px;
+                kind: 1;
+                on: row.is-fav;
+                clicked => { root.row-fav(root.start + i); }
+            }
+            if root.mode == 0 && !root.editable : RowAction {
+                x: parent.width - 42px;
+                y: 13px;
+                kind: 2;
+                clicked => { root.row-add(root.start + i); }
+            }
+
+            // 歌单内：上移 / 下移 / 移除
+            if root.editable : RowAction {
+                x: parent.width - 106px;
+                y: 13px;
+                kind: 3;
+                clicked => { root.row-up(root.start + i); }
+            }
+            if root.editable : RowAction {
+                x: parent.width - 74px;
+                y: 13px;
+                kind: 4;
+                clicked => { root.row-down(root.start + i); }
+            }
+            if root.editable : RowAction {
+                x: parent.width - 42px;
+                y: 13px;
+                kind: 5;
+                clicked => { root.row-remove(root.start + i); }
+            }
+        }
+    }
+}
+
+// 浏览页：标题 + 计数 + 行列表（六个页面共用）
+component BrowsePage inherits Rectangle {
+    in property <bool> active: false;
+    in property <string> list-title: "";
+    in property <string> empty-text: "还没有内容";
+    in property <string> action-label: "";
+    in property <string> action2-label: "";
+    in property <string> note: "";
+    in property <[RowItem]> items;
+    in property <int> start: 0;
+    in property <int> total: 0;
+    in property <int> mode: 0;
+    in property <bool> select-mode: false;
+    in-out property <length> scroll-y: 0px;
+
+    callback row-clicked(int);
+    callback row-fav(int);
+    callback row-add(int);
+    callback row-edit(int);
+    callback action-clicked();
+    callback action2-clicked();
+    /// 排序下拉的候选项与当前下标
+    in property <[string]> sort-labels;
+    in property <int> sort-index: 0;
+    in property <bool> sort-desc: false;
+    in-out property <bool> sort-menu-open: false;
+    callback sort-changed(int);
+    callback sort-dir-toggled();
+
+    opacity: active ? 1.0 : 0.0;
+    visible: active;
+
+    VerticalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-top: 18px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            height: 36px;
+            spacing: 10px;
+            Text {
+                text: root.list-title;
+                color: #f0f0f5;
+                font-size: 22px;
+                font-weight: 700;
+                letter-spacing: -0.3px;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.total + (root.mode == 0 ? " 首" : (root.mode == 1 ? " 张专辑" : (root.mode == 2 ? " 位艺人" : " 个歌单")));
+                color: #7a7a92;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            if root.note != "" : Rectangle {
+                height: 22px;
+                width: note_text.preferred-width + 18px;
+                border-radius: 999px;
+                background: #8b7cff1f;
+                note_text := Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.note;
+                    color: #c0b4ff;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            sort-btn := SortPicker {
+                labels: root.sort-labels;
+                index: root.sort-index;
+                open: root.sort-menu-open;
+                toggled => { root.sort-menu-open = !root.sort-menu-open; }
+            }
+            SortDirButton {
+                desc: root.sort-desc;
+                toggled => { root.sort-dir-toggled(); }
+            }
+            if root.action-label != "" : Capsule {
+                label: root.action-label;
+                clicked => { root.action-clicked(); }
+            }
+            if root.action2-label != "" : Capsule {
+                label: root.action2-label;
+                active: true;
+                clicked => { root.action2-clicked(); }
+            }
+        }
+
+        Rectangle {
+            height: 26px;
+            visible: root.mode == 0;
+            background: transparent;
+            if root.mode == 0 : Text {
+                x: 10px;
+                width: 34px;
+                text: "#";
+                color: #5a5a70;
+                font-size: 12px;
+                horizontal-alignment: end;
+                vertical-alignment: center;
+            }
+            Text {
+                x: root.mode == 0 ? 106px : 64px;
+                text: root.mode == 0 ? "标题" : (root.mode == 1 ? "专辑" : (root.mode == 2 ? "艺人" : "歌单"));
+                color: #5a5a70;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            if root.mode == 0 : Text {
+                x: parent.width - 344px;
+                width: 180px;
+                text: "专辑";
+                color: #5a5a70;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            if root.mode == 0 : Text {
+                x: parent.width - 176px;
+                width: 58px;
+                text: "时长";
+                color: #5a5a70;
+                font-size: 12px;
+                horizontal-alignment: end;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+
+            RowList {
+                width: parent.width;
+                height: parent.height;
+                items: root.items;
+                start: root.start;
+                total: root.total;
+                mode: root.mode;
+                select-mode: root.select-mode;
+                row-edit-enabled: true;
+                scroll-y <=> root.scroll-y;
+                row-clicked(i) => { root.row-clicked(i); }
+                row-fav(i) => { root.row-fav(i); }
+                row-add(i) => { root.row-add(i); }
+                row-edit(i) => { root.row-edit(i); }
+            }
+            if root.total == 0 : EmptyHint {
+                width: 100%;
+                height: 100%;
+                text: root.empty-text;
+            }
+        }
+    }
+
+    // 排序菜单：覆盖整页的透明遮罩负责点击关闭，菜单本身在遮罩之上
+    if root.sort-menu-open : Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        z: 90;
+        TouchArea { clicked => { root.sort-menu-open = false; } }
+    }
+    SortMenu {
+        x: sort-btn.absolute-position.x - root.absolute-position.x;
+        y: 18px + 36px + 6px;
+        z: 91;
+        labels: root.sort-labels;
+        index: root.sort-index;
+        open: root.sort-menu-open;
+        picked(i) => {
+            root.sort-menu-open = false;
+            root.sort-changed(i);
+        }
+    }
+}
+
+// ---------- 统计页：概览 + 时间格子 + Top 10 ----------
+component StatsPage inherits Rectangle {
+    in property <bool> active: false;
+    in property <string> total-duration: "--";
+    in property <int> total-plays: 0;
+    in property <string> avg-duration: "--";
+    in property <string> completed-text: "--";
+    in property <[StatTrack]> tops;
+    in property <[HeatCell]> heat-cells;
+    in property <[HeatTick]> heat-ticks;
+    in property <int> heat-rows: 7;
+    in property <int> heat-cols: 53;
+    /// 0 周 / 1 月 / 2 年
+    in property <int> heat-gran: 0;
+    in property <string> heat-summary: "";
+    in-out property <int> heat-hover: -1;
+    callback heat-gran-changed(int);
+    callback top-clicked(int);
+
+    opacity: active ? 1.0 : 0.0;
+    visible: active;
+
+    // 周/年：53 列 × 7 行；月：12 列 × 1 行。格子尺寸由容器实测尺寸算出，保证不越界
+    property <length> heat-gap: root.heat-gran == 1 ? 8px : 2px;
+    property <length> heat-fit-w: root.heat-cols > 0
+        ? (matrix-box.width - root.heat-gap * (root.heat-cols - 1)) / root.heat-cols
+        : 2px;
+    property <length> heat-fit-h: root.heat-rows > 0
+        ? (matrix-box.height - root.heat-gap * (root.heat-rows - 1)) / root.heat-rows
+        : 2px;
+    property <length> heat-cell-raw: root.heat-fit-w < root.heat-fit-h ? root.heat-fit-w : root.heat-fit-h;
+    property <length> heat-cell-px: root.heat-cell-raw > 40px ? 40px : (root.heat-cell-raw < 2px ? 2px : root.heat-cell-raw);
+    property <length> heat-cells-w: root.heat-cols * (root.heat-cell-px + root.heat-gap) - root.heat-gap;
+    property <length> heat-cells-h: root.heat-rows * (root.heat-cell-px + root.heat-gap) - root.heat-gap;
+    property <string> heat-tip: root.heat-hover >= 0 && root.heat-hover < root.heat-cells.length
+        ? root.heat-cells[root.heat-hover].label
+        : root.heat-summary;
+
+    HorizontalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        // ---- 左列：概览 + 时间格子 ----
+        VerticalLayout {
+            horizontal-stretch: 5;
+            spacing: 12px;
+
+            // 概览：四个数字块
+            HorizontalLayout {
+                height: 76px;
+                spacing: 12px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 76px;
+                    border-radius: 16px;
+                    background: #12121a;
+                    border-width: 1px;
+                    border-color: #ffffff12;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        Text { text: "总收听时长"; color: #7a7a92; font-size: 12px; }
+                        Text { text: root.total-duration; color: #f0f0f5; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 76px;
+                    border-radius: 16px;
+                    background: #12121a;
+                    border-width: 1px;
+                    border-color: #ffffff12;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        Text { text: "总播放次数"; color: #7a7a92; font-size: 12px; }
+                        Text { text: root.total-plays + " 次"; color: #f0f0f5; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 76px;
+                    border-radius: 16px;
+                    background: #12121a;
+                    border-width: 1px;
+                    border-color: #ffffff12;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        Text { text: "平均每次"; color: #7a7a92; font-size: 12px; }
+                        Text { text: root.avg-duration; color: #f0f0f5; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 76px;
+                    border-radius: 16px;
+                    background: #12121a;
+                    border-width: 1px;
+                    border-color: #ffffff12;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        Text { text: "完整播放"; color: #7a7a92; font-size: 12px; }
+                        Text { text: root.completed-text; color: #c9b9ff; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
+                    }
+                }
+            }
+
+            // 时间格子
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 16px;
+                background: #12121a;
+                border-width: 1px;
+                border-color: #ffffff12;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        height: 28px;
+                        spacing: 8px;
+                        Text {
+                            text: "收听热力";
+                            color: #f0f0f5;
+                            font-size: 16px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Capsule {
+                            label: "周";
+                            label-size: 12px;
+                            active: root.heat-gran == 0;
+                            clicked => { root.heat-gran-changed(0); }
+                        }
+                        Capsule {
+                            label: "月";
+                            label-size: 12px;
+                            active: root.heat-gran == 1;
+                            clicked => { root.heat-gran-changed(1); }
+                        }
+                        Capsule {
+                            label: "年";
+                            label-size: 12px;
+                            active: root.heat-gran == 2;
+                            clicked => { root.heat-gran-changed(2); }
+                        }
+                    }
+
+                    // 横轴刻度：与矩阵左右对齐
+                    Rectangle {
+                        height: 14px;
+                        background: transparent;
+                        tick-row := Rectangle {
+                            x: (parent.width - root.heat-cells-w) / 2;
+                            width: root.heat-cells-w;
+                            height: parent.height;
+                            for t in root.heat-ticks : Text {
+                                x: t.col * (root.heat-cell-px + root.heat-gap);
+                                width: 44px;
+                                text: t.label;
+                                color: #5a5a70;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    // 矩阵：整块铺开，靠内层居中
+                    matrix-box := Rectangle {
+                        vertical-stretch: 1;
+                        background: transparent;
+                        clip: true;
+
+                        matrix-area := Rectangle {
+                            x: (parent.width - root.heat-cells-w) / 2;
+                            y: (parent.height - root.heat-cells-h) / 2;
+                            width: root.heat-cells-w;
+                            height: root.heat-cells-h;
+                            background: transparent;
+                            clip: false;
+
+                            for cell[i] in root.heat-cells : Rectangle {
+                                x: Math.floor(i / root.heat-rows) * (root.heat-cell-px + root.heat-gap);
+                                y: Math.mod(i, root.heat-rows) * (root.heat-cell-px + root.heat-gap);
+                                width: root.heat-cell-px;
+                                height: root.heat-cell-px;
+                                border-radius: root.heat-gran == 1 ? 8px : 2px;
+                                background: cell.level <= 0 ? #ffffff0a
+                                    : cell.level == 1 ? #3a3160
+                                    : cell.level == 2 ? #5a4aa6
+                                    : cell.level == 3 ? #8574e8
+                                    : #b4a6ff;
+                                border-width: root.heat-hover == i ? 1px : 0px;
+                                border-color: #ffffffa8;
+                            }
+
+                            TouchArea {
+                                width: parent.width;
+                                height: parent.height;
+                                mouse-cursor: pointer;
+
+                                changed has-hover => {
+                                    if (!self.has-hover) { root.heat-hover = -1; }
+                                }
+                                changed mouse-x => {
+                                    if (self.has-hover) {
+                                        root.heat-hover = Math.min(
+                                            root.heat-cells.length - 1,
+                                            Math.max(0, Math.floor(self.mouse-x / (root.heat-cell-px + root.heat-gap)) * root.heat-rows
+                                                + Math.floor(self.mouse-y / (root.heat-cell-px + root.heat-gap))));
+                                    }
+                                }
+                                changed mouse-y => {
+                                    if (self.has-hover) {
+                                        root.heat-hover = Math.min(
+                                            root.heat-cells.length - 1,
+                                            Math.max(0, Math.floor(self.mouse-x / (root.heat-cell-px + root.heat-gap)) * root.heat-rows
+                                                + Math.floor(self.mouse-y / (root.heat-cell-px + root.heat-gap))));
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 明细：悬停时显示该格数值，未悬停时给出总览
+                    Rectangle {
+                        height: 60px;
+                        border-radius: 12px;
+                        background: #ffffff08;
+                        border-width: 1px;
+                        border-color: #ffffff10;
+
+                        VerticalLayout {
+                            padding: 10px;
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 3px;
+                            Text {
+                                text: root.heat-tip;
+                                color: root.heat-hover >= 0 ? #d8d0ff : #9a9ab0;
+                                font-size: 14px;
+                                font-weight: root.heat-hover >= 0 ? 600 : 400;
+                                overflow: elide;
+                                wrap: no-wrap;
+                            }
+                            Text {
+                                text: root.heat-hover >= 0 ? "悬停格子的时长与次数" : "悬停任一格查看该时段的明细";
+                                color: #5a5a70;
+                                font-size: 12px;
+                            }
+                        }
+                    }
+
+                    // 图例
+                    HorizontalLayout {
+                        height: 14px;
+                        spacing: 4px;
+                        Text { text: root.heat-gran == 1 ? "过去 12 个月，每格一月" : (root.heat-gran == 2 ? "本年度，每格一天" : "最近一年，每格一天"); color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text { text: "少"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                        Rectangle { width: 10px; height: 10px; border-radius: 2px; background: #ffffff0a; }
+                        Rectangle { width: 10px; height: 10px; border-radius: 2px; background: #3a3160; }
+                        Rectangle { width: 10px; height: 10px; border-radius: 2px; background: #5a4aa6; }
+                        Rectangle { width: 10px; height: 10px; border-radius: 2px; background: #8574e8; }
+                        Rectangle { width: 10px; height: 10px; border-radius: 2px; background: #b4a6ff; }
+                        Text { text: "多"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+
+        // ---- 右列：Top 10 ----
+        Rectangle {
+            horizontal-stretch: 4;
+            border-radius: 16px;
+            background: #12121a;
+            border-width: 1px;
+            border-color: #ffffff12;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 2px;
+
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 8px;
+                    Text { text: "收听最多"; color: #f0f0f5; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: "Top 10"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                }
+                Rectangle { height: 4px; background: transparent; }
+
+                // 固定 10×40 的行块：放在普通 Rectangle 里按 y 排，避免布局把行拉高导致第 10 行被裁掉
+                Rectangle {
+                    height: 400px;
+                    background: transparent;
+
+                    for t[i] in root.tops : Rectangle {
+                        y: i * 40px;
+                        width: parent.width;
+                        height: 40px;
+                        border-radius: 8px;
+                        background: top_touch.has-hover ? #ffffff0d : transparent;
+
+                    top_touch := TouchArea {
+                        clicked => { root.top-clicked(i); }
+                    }
+
+                    Text {
+                        x: 4px;
+                        y: 0px;
+                        width: 20px;
+                        height: 40px;
+                        text: (i + 1);
+                        color: i < 3 ? #b4a6ff : #5a5a70;
+                        font-size: 12px;
+                        font-weight: i < 3 ? 700 : 400;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        x: 28px;
+                        y: 3px;
+                        width: 34px;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                        clip: true;
+
+                        if !t.has-cover : IMusic { x: 9px; y: 9px; icon-size: 16px; tint: #3f3f52; }
+                        Image { source: t.cover; width: 100%; height: 100%; image-fit: cover; }
+                    }
+
+                    Text {
+                        x: 72px;
+                        y: 4px;
+                        width: parent.width - 190px;
+                        height: 18px;
+                        text: t.title;
+                        color: #f0f0f5;
+                        font-size: 14px;
+                        overflow: elide;
+                        wrap: no-wrap;
+                    }
+                    Text {
+                        x: 72px;
+                        y: 22px;
+                        width: parent.width - 190px;
+                        height: 16px;
+                        text: t.artist;
+                        color: #7a7a92;
+                        font-size: 12px;
+                        overflow: elide;
+                        wrap: no-wrap;
+                    }
+                    Text {
+                        x: parent.width - 116px;
+                        y: 0px;
+                        width: 54px;
+                        height: 40px;
+                        text: t.plays + " 次";
+                        color: #9a9ab0;
+                        font-size: 12px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        x: parent.width - 58px;
+                        y: 0px;
+                        width: 54px;
+                        height: 40px;
+                        text: t.dur;
+                        color: #6a6a80;
+                        font-size: 12px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                    }
+                }
+
+                if root.tops.length == 0 : Rectangle {
+                    vertical-stretch: 1;
+                    background: transparent;
+                    Text {
+                        text: "还没有收听记录，播放几首再来看看";
+                        color: #5a5a70;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------- 迷你窗（约 380×140，紧凑播放条） ----------
+component MiniBar inherits Rectangle {
+    in property <image> art;
+    in property <bool> has-cover: false;
+    in property <string> title: "";
+    in property <string> artist: "";
+    in property <float> position: 0.0;
+    in property <bool> playing: false;
+    in property <string> pos-text: "00:00";
+    in property <string> dur-text: "00:00";
+    in property <color> accent: #7c5cff;
+    callback toggle-play();
+    callback prev();
+    callback next();
+    callback expand();
+
+    background: transparent;
+
+    // 左侧封面（96，不裁切）
+    Rectangle {
+        x: 12px;
+        y: 22px;
+        width: 96px;
+        height: 96px;
+        border-radius: 10px;
+        background: @linear-gradient(160deg, #2a1b4d 0%, #1b1b23 80%);
+        clip: true;
+        IMusic { x: 33px; y: 33px; icon-size: 30px; tint: #3a3a48; }
+        Image {
+            source: root.art;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+        }
+    }
+
+    // 右侧信息（x=120，宽 244，全部落在 140 高内）
+    Text {
+        x: 120px;
+        y: 20px;
+        width: parent.width - 132px;
+        height: 18px;
+        text: root.title;
+        color: #e8e8f2;
+        font-size: 14px;
+        font-weight: 600;
+        overflow: elide;
+        wrap: no-wrap;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 120px;
+        y: 40px;
+        width: parent.width - 132px;
+        height: 15px;
+        text: root.artist;
+        color: #8b8ba4;
+        font-size: 11px;
+        overflow: elide;
+        wrap: no-wrap;
+        vertical-alignment: center;
+    }
+
+    // 进度条（可拖拽 seek 交给底部条；这里只显示）
+    Rectangle {
+        x: 120px;
+        y: 65px;
+        width: parent.width - 132px;
+        height: 3px;
+        border-radius: 2px;
+        background: #26262f;
+    }
+    Rectangle {
+        x: 120px;
+        y: 65px;
+        height: 3px;
+        border-radius: 2px;
+        width: (parent.width - 132px) * Math.min(1, Math.max(0, root.position));
+        background: root.accent;
+    }
+    Text {
+        x: 120px;
+        y: 72px;
+        text: root.pos-text;
+        color: #6f6f84;
+        font-size: 9px;
+    }
+    Text {
+        x: parent.width - 52px;
+        y: 72px;
+        width: 40px;
+        text: root.dur-text;
+        color: #6f6f84;
+        font-size: 9px;
+        horizontal-alignment: right;
+    }
+
+    // 控制区（y 88–118）
+    Rectangle {
+        x: 120px;
+        y: 88px;
+        width: 28px;
+        height: 26px;
+        border-radius: 13px;
+        background: mb_prev.has-hover ? #ffffff12 : transparent;
+        IPrev { x: 4px; y: 4px; icon-size: 18px; tint: #d0d0de; }
+        mb_prev := TouchArea { clicked => { root.prev(); } }
+    }
+    Rectangle {
+        x: 154px;
+        y: 85px;
+        width: 34px;
+        height: 34px;
+        border-radius: 17px;
+        background: mb_play.has-hover
+            ? @linear-gradient(135deg, #ab9bff 0%, #7563f0 100%)
+            : @linear-gradient(135deg, #9a89ff 0%, #6450e0 100%);
+        transform-scale-x: mb_play.pressed ? 0.94 : 1.0;
+        transform-scale-y: mb_play.pressed ? 0.94 : 1.0;
+        if root.playing : IPause { x: 9px; y: 9px; icon-size: 16px; tint: #ffffff; }
+        if !root.playing : IPlay { x: 9px; y: 9px; icon-size: 16px; tint: #ffffff; }
+        mb_play := TouchArea { clicked => { root.toggle-play(); } }
+    }
+    Rectangle {
+        x: 194px;
+        y: 88px;
+        width: 28px;
+        height: 26px;
+        border-radius: 13px;
+        background: mb_next.has-hover ? #ffffff12 : transparent;
+        INext { x: 4px; y: 4px; icon-size: 18px; tint: #d0d0de; }
+        mb_next := TouchArea { clicked => { root.next(); } }
+    }
+    // 展开：回到主窗口尺寸与位置
+    Rectangle {
+        x: parent.width - 82px;
+        y: 88px;
+        width: 70px;
+        height: 26px;
+        border-radius: 999px;
+        border-width: 1px;
+        border-color: mb_expand.has-hover ? #ffffff29 : #ffffff14;
+        background: mb_expand.has-hover ? #ffffff0d : transparent;
+        Text { text: "展开"; color: mb_expand.has-hover ? #f0f0f5 : #9a9ab0; font-size: 12px; width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; }
+        mb_expand := TouchArea { clicked => { root.expand(); } }
+    }
+}
+
+// ---------- P8：标签编辑 / 在线歌词 / 在线封面 / 批量 ----------
+
+// 标签输入框（标题 + 圆角输入区）
+component FieldBox inherits Rectangle {
+    in property <string> label: "";
+    in-out property <string> value: "";
+
+    height: 50px;
+    background: transparent;
+
+    Text {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 15px;
+        text: root.label;
+        color: #6d6d82;
+        font-size: 11px;
+    }
+    Rectangle {
+        y: 17px;
+        width: 100%;
+        height: 32px;
+        border-radius: 8px;
+        background: #0f0f15;
+        border-width: 1px;
+        border-color: #2c2c3a;
+
+        TextInput {
+            x: 10px;
+            y: 0;
+            width: parent.width - 20px;
+            height: 100%;
+            text <=> root.value;
+            color: #e8e8f2;
+            font-size: 13px;
+            single-line: true;
+        }
+    }
+}
+
+// 单曲标签编辑器：字段 + 内嵌歌词/封面 + 在线入口
+component TagEditor inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> file: "";
+    in-out property <string> f-title: "";
+    in-out property <string> f-artist: "";
+    in-out property <string> f-album: "";
+    in-out property <string> f-year: "";
+    in-out property <string> f-track: "";
+    in property <string> status: "";
+    in property <bool> busy: false;
+    in-out property <int> tab: 0;
+    in property <string> lyrics: "";
+    in property <bool> has-lyrics: false;
+    in property <image> art;
+    in property <bool> has-cover: false;
+
+    callback save();
+    callback close();
+    callback tab-changed(int);
+    callback lyrics-clear();
+    callback cover-local();
+    callback cover-clear();
+    callback lyrics-online();
+    callback cover-online();
+
+    visible: open;
+    background: #000000a8;
+
+    Rectangle {
+        x: (parent.width - 820px) / 2;
+        y: (parent.height - 580px) / 2;
+        width: 820px;
+        height: 580px;
+        border-radius: 14px;
+        background: #16161d;
+        border-width: 1px;
+        border-color: #2c2c3a;
+
+        Text {
+            x: 22px;
+            y: 18px;
+            height: 22px;
+            text: "曲目标签";
+            color: #f0f0f7;
+            font-size: 16px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Text {
+            x: 118px;
+            y: 18px;
+            width: 570px;
+            height: 22px;
+            text: root.file;
+            color: #6d6d82;
+            font-size: 11px;
+            overflow: elide;
+            wrap: no-wrap;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            x: 776px;
+            y: 14px;
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            background: te_close.has-hover ? #ffffff12 : transparent;
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                IClose { icon-size: 15px; tint: te_close.has-hover ? #e2e2f2 : #8b8ba4; }
+            }
+            te_close := TouchArea { clicked => { root.close(); } }
+        }
+
+        // 左列：五个字段
+        FieldBox { x: 22px; y: 66px; width: 330px; label: "标题"; value <=> root.f-title; }
+        FieldBox { x: 22px; y: 122px; width: 330px; label: "艺术家"; value <=> root.f-artist; }
+        FieldBox { x: 22px; y: 178px; width: 330px; label: "专辑"; value <=> root.f-album; }
+        FieldBox { x: 22px; y: 234px; width: 152px; label: "年份"; value <=> root.f-year; }
+        FieldBox { x: 196px; y: 234px; width: 156px; label: "音轨号"; value <=> root.f-track; }
+
+        Text {
+            x: 22px;
+            y: 296px;
+            width: 330px;
+            height: 120px;
+            text: "写回会先在同目录 .yotium_backup 里留一份备份（每个文件只留一份），再原子替换原文件。正在播放的文件不允许写入。";
+            color: #5f5f76;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        // 右列：内嵌歌词 / 内嵌封面 / 在线
+        Capsule { x: 376px; y: 66px; label: "内嵌歌词"; active: root.tab == 0; clicked => { root.tab-changed(0); } }
+        Capsule { x: 466px; y: 66px; label: "内嵌封面"; active: root.tab == 1; clicked => { root.tab-changed(1); } }
+        Capsule { x: 556px; y: 66px; label: "在线源"; active: root.tab == 2; clicked => { root.tab-changed(2); } }
+
+        if root.tab == 0 : Rectangle {
+            x: 376px;
+            y: 106px;
+            width: 422px;
+            height: 380px;
+            border-radius: 10px;
+            background: #0f0f15;
+            border-width: 1px;
+            border-color: #24242f;
+            clip: true;
+
+            Text {
+                x: 12px;
+                y: 8px;
+                width: parent.width - 24px;
+                text: root.has-lyrics ? "" : "（没有内嵌歌词）";
+                color: #4f4f63;
+                font-size: 12px;
+            }
+            Flickable {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                content-width: self.width;
+                content-height: Math.max(self.height, te_lyr.height + 16px);
+
+                te_lyr := Text {
+                    x: 12px;
+                    y: 8px;
+                    width: parent.width - 24px;
+                    text: root.lyrics;
+                    color: #c8c8d8;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            Capsule {
+                x: parent.width - 130px;
+                y: parent.height - 42px;
+                label: "清除歌词";
+                clicked => { root.lyrics-clear(); }
+            }
+        }
+
+        if root.tab == 1 : Rectangle {
+            x: 376px;
+            y: 106px;
+            width: 422px;
+            height: 380px;
+            border-radius: 10px;
+            background: transparent;
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: 180px;
+                height: 180px;
+                border-radius: 10px;
+                background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                clip: true;
+                IMusic { x: 70px; y: 70px; icon-size: 40px; tint: #3a3a48; }
+                Image {
+                    source: root.art;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: cover;
+                }
+            }
+            Capsule { x: 200px; y: 24px; label: "选本地图片"; clicked => { root.cover-local(); } }
+            Capsule { x: 200px; y: 60px; label: "清除封面"; clicked => { root.cover-clear(); } }
+            Text {
+                x: 200px;
+                y: 100px;
+                width: 210px;
+                height: 60px;
+                text: root.has-cover ? "当前为内嵌封面，写回后立即生效。" : "当前没有内嵌封面。";
+                color: #6d6d82;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            Text {
+                x: 0;
+                y: 196px;
+                width: 422px;
+                height: 80px;
+                text: "支持 JPG / PNG。替换会清掉原有全部图片，只保留一张正面封面。";
+                color: #4f4f63;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.tab == 2 : Rectangle {
+            x: 376px;
+            y: 106px;
+            width: 422px;
+            height: 380px;
+            background: transparent;
+
+            Text {
+                x: 0;
+                y: 0;
+                width: 422px;
+                height: 44px;
+                text: "按当前标签检索，标签不准时可在下一步改检索词再搜。所有请求都受设置页的源开关控制。";
+                color: #6d6d82;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            Capsule { x: 0; y: 56px; label: "搜索在线歌词"; active: true; clicked => { root.lyrics-online(); } }
+            Capsule { x: 140px; y: 56px; label: "搜索在线封面"; active: true; clicked => { root.cover-online(); } }
+            Text {
+                x: 0;
+                y: 100px;
+                width: 422px;
+                height: 40px;
+                text: "歌词来自 LRCLIB，封面来自 Cover Art Archive。";
+                color: #4f4f63;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+
+        // 底部操作
+        Capsule {
+            x: 22px;
+            y: 522px;
+            label: root.busy ? "写入中…" : "保存标签";
+            active: !root.busy;
+            clicked => { if (!root.busy) { root.save(); } }
+        }
+        Capsule { x: 130px; y: 522px; label: "关闭"; clicked => { root.close(); } }
+        Text {
+            x: 376px;
+            y: 522px;
+            width: 422px;
+            height: 28px;
+            text: root.status;
+            color: #9a7ae0;
+            font-size: 11px;
+            overflow: elide;
+            wrap: no-wrap;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// 在线歌词候选 + 同步歌词预览
+component LyricsPicker inherits Rectangle {
+    in property <bool> open: false;
+    in-out property <string> q-title: "";
+    in-out property <string> q-artist: "";
+    in property <string> status: "";
+    in property <[LrcPickItem]> items;
+    in property <int> sel: -1;
+    in property <string> preview: "";
+    in-out property <bool> to-file: false;
+
+    callback search();
+    callback pick(int);
+    callback write();
+    callback close();
+
+    visible: open;
+    background: #000000a8;
+
+    Rectangle {
+        x: (parent.width - 820px) / 2;
+        y: (parent.height - 580px) / 2;
+        width: 820px;
+        height: 580px;
+        border-radius: 14px;
+        background: #16161d;
+        border-width: 1px;
+        border-color: #2c2c3a;
+
+        Text {
+            x: 22px;
+            y: 18px;
+            text: "在线歌词（LRCLIB）";
+            color: #f0f0f7;
+            font-size: 16px;
+            font-weight: 700;
+        }
+        Rectangle {
+            x: 776px;
+            y: 14px;
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            background: lp_close.has-hover ? #ffffff12 : transparent;
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                IClose { icon-size: 15px; tint: #8b8ba4; }
+            }
+            lp_close := TouchArea { clicked => { root.close(); } }
+        }
+
+        FieldBox { x: 22px; y: 56px; width: 300px; label: "检索标题"; value <=> root.q-title; }
+        FieldBox { x: 332px; y: 56px; width: 240px; label: "检索艺术家"; value <=> root.q-artist; }
+        Capsule { x: 586px; y: 74px; label: "搜索"; active: true; clicked => { root.search(); } }
+        Text {
+            x: 22px;
+            y: 112px;
+            width: 776px;
+            height: 18px;
+            text: root.status;
+            color: #9a7ae0;
+            font-size: 11px;
+            overflow: elide;
+            wrap: no-wrap;
+        }
+
+        Rectangle {
+            x: 22px;
+            y: 136px;
+            width: 380px;
+            height: 356px;
+            border-radius: 10px;
+            background: #0f0f15;
+            border-width: 1px;
+            border-color: #24242f;
+            clip: true;
+
+            Flickable {
+                width: parent.width;
+                height: parent.height;
+                content-width: self.width;
+                content-height: Math.max(self.height, root.items.length * 46px + 8px);
+
+                for it[i] in root.items : Rectangle {
+                    y: 4px + i * 46px;
+                    width: parent.width - 8px;
+                    x: 4px;
+                    height: 42px;
+                    border-radius: 8px;
+                    background: root.sel == i ? #2a2340 : (it_touch.has-hover ? #1b1b24 : transparent);
+
+                    it_touch := TouchArea { clicked => { root.pick(i); } }
+
+                    Text {
+                        x: 10px;
+                        y: 4px;
+                        width: parent.width - 130px;
+                        height: 18px;
+                        text: it.title;
+                        color: root.sel == i ? #d6c9ff : #dedee9;
+                        font-size: 12px;
+                        overflow: elide;
+                        wrap: no-wrap;
+                    }
+                    Text {
+                        x: 10px;
+                        y: 22px;
+                        width: parent.width - 130px;
+                        height: 16px;
+                        text: it.artist + (it.album == "" ? "" : " · " + it.album);
+                        color: #74748a;
+                        font-size: 11px;
+                        overflow: elide;
+                        wrap: no-wrap;
+                    }
+                    Text {
+                        x: parent.width - 112px;
+                        y: 4px;
+                        width: 50px;
+                        height: 18px;
+                        text: it.duration;
+                        color: #5f5f76;
+                        font-size: 11px;
+                        horizontal-alignment: end;
+                    }
+                    Rectangle {
+                        x: parent.width - 56px;
+                        y: 6px;
+                        width: 44px;
+                        height: 18px;
+                        border-radius: 9px;
+                        background: it.synced ? #2f2a52 : #1e1e28;
+                        border-width: 1px;
+                        border-color: it.synced ? #6c5ce7 : #2c2c3a;
+                        Text {
+                            text: it.synced ? "同步" : "纯文本";
+                            color: it.synced ? #c9b9ff : #6d6d82;
+                            font-size: 9px;
+                            width: 100%;
+                            height: 100%;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            x: 418px;
+            y: 136px;
+            width: 380px;
+            height: 356px;
+            border-radius: 10px;
+            background: #0f0f15;
+            border-width: 1px;
+            border-color: #24242f;
+            clip: true;
+
+            Text {
+                x: 12px;
+                y: 8px;
+                width: parent.width - 24px;
+                text: root.preview == "" ? "（选中左侧候选后在这里预览）" : "";
+                color: #4f4f63;
+                font-size: 12px;
+            }
+            Flickable {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                content-width: self.width;
+                content-height: Math.max(self.height, lp_prev.height + 16px);
+
+                lp_prev := Text {
+                    x: 12px;
+                    y: 8px;
+                    width: parent.width - 24px;
+                    text: root.preview;
+                    color: #c8c8d8;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        Capsule {
+            x: 22px;
+            y: 522px;
+            label: "同时生成 .lrc";
+            active: root.to-file;
+            clicked => { root.to-file = !root.to-file; }
+        }
+        Capsule {
+            x: 640px;
+            y: 522px;
+            label: "写回内嵌歌词";
+            active: root.sel >= 0;
+            clicked => { if (root.sel >= 0) { root.write(); } }
+        }
+        Capsule { x: 748px; y: 522px; label: "取消"; clicked => { root.close(); } }
+    }
+}
+
+// 在线封面候选网格
+component CoverPicker inherits Rectangle {
+    in property <bool> open: false;
+    in-out property <string> q-title: "";
+    in-out property <string> q-artist: "";
+    in property <string> status: "";
+    in property <[CoverPickItem]> items;
+    in property <int> sel: -1;
+
+    callback search();
+    callback pick(int);
+    callback write();
+    callback close();
+
+    visible: open;
+    background: #000000a8;
+
+    Rectangle {
+        x: (parent.width - 820px) / 2;
+        y: (parent.height - 580px) / 2;
+        width: 820px;
+        height: 580px;
+        border-radius: 14px;
+        background: #16161d;
+        border-width: 1px;
+        border-color: #2c2c3a;
+
+        Text {
+            x: 22px;
+            y: 18px;
+            text: "在线封面（Cover Art Archive）";
+            color: #f0f0f7;
+            font-size: 16px;
+            font-weight: 700;
+        }
+        Rectangle {
+            x: 776px;
+            y: 14px;
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            background: cp_close.has-hover ? #ffffff12 : transparent;
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                IClose { icon-size: 15px; tint: #8b8ba4; }
+            }
+            cp_close := TouchArea { clicked => { root.close(); } }
+        }
+
+        FieldBox { x: 22px; y: 56px; width: 300px; label: "检索标题"; value <=> root.q-title; }
+        FieldBox { x: 332px; y: 56px; width: 240px; label: "检索艺术家"; value <=> root.q-artist; }
+        Capsule { x: 586px; y: 74px; label: "搜索"; active: true; clicked => { root.search(); } }
+        Text {
+            x: 22px;
+            y: 112px;
+            width: 776px;
+            height: 18px;
+            text: root.status;
+            color: #9a7ae0;
+            font-size: 11px;
+            overflow: elide;
+            wrap: no-wrap;
+        }
+
+        Rectangle {
+            x: 22px;
+            y: 136px;
+            width: 776px;
+            height: 356px;
+            background: transparent;
+            clip: true;
+
+            Flickable {
+                width: parent.width;
+                height: parent.height;
+                content-width: self.width;
+                content-height: Math.max(self.height, Math.ceil(root.items.length / 4) * 170px);
+
+                for it[i] in root.items : Rectangle {
+                    x: 4px + Math.mod(i, 4) * 194px;
+                    y: 4px + Math.floor(i / 4) * 170px;
+                    width: 180px;
+                    height: 152px;
+                    border-radius: 10px;
+                    background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                    border-width: root.sel == i ? 2px : 1px;
+                    border-color: root.sel == i ? #6c5ce7 : #24242f;
+                    clip: true;
+
+                    Image {
+                        x: 4px;
+                        y: 4px;
+                        width: parent.width - 8px;
+                        height: 122px;
+                        image-fit: contain;
+                        source: it.img;
+                    }
+                    Text {
+                        x: 6px;
+                        y: 128px;
+                        width: parent.width - 12px;
+                        height: 20px;
+                        text: it.label;
+                        color: root.sel == i ? #c9b9ff : #74748a;
+                        font-size: 10px;
+                        overflow: elide;
+                        wrap: no-wrap;
+                    }
+                    cp_touch := TouchArea { clicked => { root.pick(i); } }
+                }
+            }
+        }
+
+        Capsule {
+            x: 24px;
+            y: 522px;
+            label: "写回内嵌封面";
+            active: root.sel >= 0;
+            clicked => { if (root.sel >= 0) { root.write(); } }
+        }
+        Capsule { x: 132px; y: 522px; label: "取消"; clicked => { root.close(); } }
+    }
+}
+
+// 批量歌词匹配（阈值 + 进度 + 取消）
+component BatchPanel inherits Rectangle {
+    in property <bool> open: false;
+    in-out property <float> threshold: 0.75;
+    in property <string> status: "";
+    in property <float> progress: 0.0;
+    in property <bool> running: false;
+
+    callback start();
+    callback cancel();
+    callback close();
+
+    visible: open;
+    background: #000000a8;
+
+    Rectangle {
+        x: (parent.width - 700px) / 2;
+        y: (parent.height - 440px) / 2;
+        width: 700px;
+        height: 440px;
+        border-radius: 14px;
+        background: #16161d;
+        border-width: 1px;
+        border-color: #2c2c3a;
+
+        Text {
+            x: 24px;
+            y: 20px;
+            text: "批量歌词匹配";
+            color: #f0f0f7;
+            font-size: 16px;
+            font-weight: 700;
+        }
+        Rectangle {
+            x: 656px;
+            y: 14px;
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            background: bp_close.has-hover ? #ffffff12 : transparent;
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                IClose { icon-size: 15px; tint: #8b8ba4; }
+            }
+            bp_close := TouchArea { clicked => { if (!root.running) { root.close(); } } }
+        }
+
+        Text {
+            x: 24px;
+            y: 66px;
+            width: 640px;
+            height: 40px;
+            text: "对已勾选的曲目按同一规则检索 LRCLIB：标题 50% + 艺术家 30% + 时长 20%。低于阈值的只记为候选，不写入。正在播放的曲目自动跳过。";
+            color: #6d6d82;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        Text {
+            x: 24px;
+            y: 120px;
+            height: 20px;
+            text: "匹配阈值";
+            color: #a3a3b8;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        Slider {
+            x: 100px;
+            y: 120px;
+            width: 380px;
+            minimum: 40;
+            maximum: 100;
+            value: root.threshold * 100;
+            changed(v) => { root.threshold = v / 100; }
+        }
+        Text {
+            x: 496px;
+            y: 120px;
+            width: 60px;
+            height: 20px;
+            text: Math.round(root.threshold * 100) + "%";
+            color: #c9b9ff;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+
+        Rectangle {
+            x: 24px;
+            y: 168px;
+            width: 652px;
+            height: 6px;
+            border-radius: 3px;
+            background: #26262f;
+        }
+        Rectangle {
+            x: 24px;
+            y: 168px;
+            height: 6px;
+            border-radius: 3px;
+            width: 652px * Math.min(1, Math.max(0, root.progress));
+            background: @linear-gradient(90deg, #6a55e0 0%, #9a89ff 100%);
+        }
+
+        Text {
+            x: 24px;
+            y: 190px;
+            width: 652px;
+            height: 90px;
+            text: root.status;
+            color: #9a9ae0;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+
+        Capsule {
+            x: 24px;
+            y: 380px;
+            label: root.running ? "匹配中…" : "开始匹配";
+            active: !root.running;
+            clicked => { if (!root.running) { root.start(); } }
+        }
+        Capsule {
+            x: 120px;
+            y: 380px;
+            label: "取消";
+            clicked => { if (root.running) { root.cancel(); } else { root.close(); } }
+        }
+    }
+}
+
+// ---------- 主窗口 ----------
+
+export component AppWindow inherits Window {
+    title: "Yotium";
+    width: 1120px;
+    height: 640px;
+    background: #0d0d11;
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 13px;
+
+    // 浏览列表（六个页面共用一份行窗口，切页时由 Rust 重灌）
+    in-out property <[RowItem]> rows;
+    in-out property <int> rows-start: 0;
+    in-out property <int> rows-total: 0;
+
+    // 详情页（专辑 / 艺人 / 歌单）
+    in-out property <[RowItem]> detail-rows;
+    in-out property <int> detail-start: 0;
+    in-out property <int> detail-total: 0;
+    /// 当前列表的排序下拉：候选项与选中下标
+    in-out property <[string]> sort-labels: [];
+    in-out property <int> sort-index: 0;
+    /// 当前列表排序方向：true = 倒序
+    in-out property <bool> sort-desc: false;
+    /// 排序菜单展开状态（搜索页 / 详情页各一份）
+    in-out property <bool> search-sort-open: false;
+    in-out property <bool> detail-sort-open: false;
+    callback sort-changed(int);
+    callback sort-dir-toggled();
+    in-out property <string> detail-title: "";
+    in-out property <string> detail-sub: "";
+    in-out property <image> detail-cover;
+    in-out property <bool> detail-has-cover: false;
+    /// 当前详情页是不是歌单（歌单显示管理胶囊与行内 ↑ ↓ ✕）
+    in-out property <bool> detail-is-playlist: false;
+
+    // 每页各自记住滚动位置（同一份模型，切页时按各自位置重设窗口）
+    in-out property <length> scroll-library: 0px;
+    in-out property <length> scroll-albums: 0px;
+    in-out property <length> scroll-artists: 0px;
+    in-out property <length> scroll-playlists: 0px;
+    in-out property <length> scroll-favorites: 0px;
+    in-out property <length> scroll-search: 0px;
+    in-out property <length> scroll-detail: 0px;
+    in-out property <length> scroll-recents: 0px;
+
+    in property <[LyricItem]> lyrics;
+    in property <int> lyric-index: -1;
+
+    in-out property <string> status-text: "等待扫描";
+    in-out property <string> now-title: "未在播放";
+    in-out property <string> now-artist: "";
+    in-out property <string> now-album: "";
+    in-out property <image> now-cover;
+    in-out property <bool> has-now-cover: false;
+    in-out property <color> now-accent: #7c5cff;
+    in-out property <color> now-accent-deep: #2a1b4d;
+    /// 播放页背景：按封面主色约束到深色可读区间后的同色系渐变
+    in-out property <color> now-bg-top: #1a1230;
+    in-out property <color> now-bg-bottom: #08080c;
+    /// 歌词模式提示（纯文本 / 解析失败时非空）
+    in-out property <string> lyric-note: "";
+    /// 进入播放页前所在的列表路由，用于「返回来源列表」
+    in-out property <int> now-origin: 0;
+    callback lyric-seek(float);
+    callback now-back();
+    in-out property <angle> vinyl-angle: 0deg;
+    in-out property <bool> shuffle-on: false;
+    in-out property <int> repeat-mode: 1;
+    in-out property <bool> is-fav: false;
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    in-out property <bool> is-playing: false;
+    in-out property <float> position: 0.0;
+    in-out property <float> volume: 0.85;
+    in-out property <string> position-text: "00:00";
+    in-out property <string> duration-text: "00:00";
+    in-out property <bool> show-perf: false;
+    in-out property <string> perf-text: "";
+    property <float> drag-ratio: -1;
+
+    // 路由：0 曲库 1 专辑 2 艺人 3 歌单 4 收藏 5 搜索 6 正在播放 7 设置 8 详情 9 最近播放
+    in-out property <int> route: 0;
+    in-out property <float> veil: 0.0;
+    callback route-changed(int);
+    property <[string]> route-titles: ["曲库", "专辑", "艺人", "歌单", "收藏", "搜索", "正在播放", "设置", "详情", "最近播放", "音乐统计"];
+    in-out property <string> search-query: "";
+
+    // ---------- 音乐统计 ----------
+    in-out property <string> stat-duration: "0 分钟";
+    in-out property <int> stat-plays: 0;
+    in-out property <string> stat-avg: "0 分钟";
+    in-out property <string> stat-completed: "";
+    in-out property <[StatTrack]> stat-tops;
+    in-out property <[HeatCell]> heat-cells;
+    in-out property <[HeatTick]> heat-ticks;
+    in-out property <int> heat-gran: 0;
+    in-out property <int> heat-rows: 7;
+    in-out property <int> heat-cols: 53;
+    in-out property <string> heat-summary: "";
+    in-out property <int> heat-hover: -1;
+    callback heat-gran-changed(int);
+    callback stat-top-clicked(int);
+
+    // ---------- 迷你窗（380×140） ----------
+    in-out property <bool> mini: false;
+    callback mini-toggle();
+
+    // ---------- 自绘标题栏 ----------
+    /// 沉浸模式：隐藏顶栏与底栏，只留内容
+    in-out property <bool> immersive: false;
+    /// 定位：把当前播放曲目滚到视野内（各列表页可用）
+    callback window-drag();
+    callback window-close();
+    callback immersive-toggle();
+    callback locate-requested();
+    /// 需要高亮定位的行（曲目 id，0 = 无），由 Rust 侧定时清除
+    in-out property <int> locate-flash: 0;
+
+    // ---------- 设置页 ----------
+    in-out property <bool> cfg-lrclib: true;
+    in-out property <bool> cfg-coverart: true;
+    in-out property <bool> cfg-exp-source: false;
+    in-out property <bool> cfg-tag-backup: true;
+    in-out property <bool> cfg-close-tray: true;
+    in-out property <float> cfg-opacity: 1.0;
+    /// 0 暗紫（默认）1 纯黑
+    in-out property <int> cfg-theme: 0;
+    in-out property <[string]> lib-roots;
+    in-out property <string> about-text: "";
+    in-out property <string> hotkey-text: "Ctrl+Alt+Space 播放/暂停 · Ctrl+Alt+←/→ 上/下一首 · Ctrl+Alt+Y 显示窗口";
+    callback settings-add-root();
+    callback settings-remove-root(int);
+    callback settings-rescan();
+    callback settings-toggle(string);
+    callback settings-theme(int);
+    callback settings-opacity(float);
+    callback settings-close-mode(bool);
+
+    callback scan-requested();
+    callback row-clicked(int);
+    callback row-fav(int);
+    callback row-add(int);
+    callback detail-row-clicked(int);
+    callback detail-row-fav(int);
+    callback detail-row-add(int);
+    callback detail-back();
+    callback detail-play-all();
+    callback playlist-create();
+    callback search-changed(string);
+    callback toggle-current-fav();
+    callback add-current();
+    callback open-now();
+    callback toggle-play();
+    callback next-requested();
+    callback prev-requested();
+    callback seek-requested(float);
+    callback volume-changed(float);
+    callback scroll-test-requested();
+    callback toggle-perf();
+
+    // 歌单内管理
+    callback detail-rename();
+    callback detail-desc();
+    callback detail-clear();
+    callback detail-delete();
+    callback detail-row-up(int);
+    callback detail-row-down(int);
+    callback detail-row-remove(int);
+
+    // 最近播放
+    callback open-recents();
+    callback recents-clear();
+
+    // 弹窗（选择歌单 / 输入 / 确认）
+    in-out property <bool> modal-open: false;
+    in-out property <string> modal-title: "";
+    in-out property <string> modal-hint: "";
+    in-out property <bool> modal-is-picker: false;
+    in-out property <bool> modal-show-input: false;
+    in-out property <string> modal-input: "";
+    in-out property <string> modal-ok-label: "确定";
+    in-out property <bool> modal-danger: false;
+    in-out property <[PickItem]> modal-items;
+    callback modal-ok();
+    callback modal-pick(int);
+    callback modal-cancel();
+
+    // ---------- P8：标签编辑 / 在线歌词 / 在线封面 / 批量 ----------
+    in-out property <bool> tag-open: false;
+    in-out property <string> tag-file: "";
+    in-out property <string> tag-field-title: "";
+    in-out property <string> tag-field-artist: "";
+    in-out property <string> tag-field-album: "";
+    in-out property <string> tag-field-year: "";
+    in-out property <string> tag-field-track: "";
+    in-out property <string> tag-status: "";
+    in-out property <bool> tag-busy: false;
+    in-out property <int> tag-tab: 0;
+    in-out property <string> tag-lyrics: "";
+    in-out property <bool> tag-has-lyrics: false;
+    in-out property <image> tag-cover;
+    in-out property <bool> tag-has-cover: false;
+
+    in-out property <bool> lrc-open: false;
+    in-out property <string> lrc-q-title: "";
+    in-out property <string> lrc-q-artist: "";
+    in-out property <string> lrc-status: "";
+    in-out property <[LrcPickItem]> lrc-items;
+    in-out property <int> lrc-sel: -1;
+    in-out property <string> lrc-preview: "";
+    in-out property <bool> lrc-to-file: false;
+
+    in-out property <bool> caa-open: false;
+    in-out property <string> caa-q-title: "";
+    in-out property <string> caa-q-artist: "";
+    in-out property <string> caa-status: "";
+    in-out property <[CoverPickItem]> caa-items;
+    in-out property <int> caa-sel: -1;
+
+    in-out property <bool> select-mode: false;
+    in-out property <int> sel-count: 0;
+    in-out property <bool> batch-open: false;
+    in-out property <float> batch-threshold: 0.75;
+    in-out property <string> batch-status: "";
+    in-out property <float> batch-progress: 0.0;
+    in-out property <bool> batch-running: false;
+
+    callback tag-open-requested();
+    callback tag-row-requested(int);
+    callback tag-save();
+    callback tag-close();
+    callback tag-tab-changed(int);
+    callback tag-lyrics-clear();
+    callback tag-cover-local();
+    callback tag-cover-clear();
+    callback tag-lyrics-online();
+    callback tag-cover-online();
+
+    callback lrc-search();
+    callback lrc-pick(int);
+    callback lrc-write();
+    callback lrc-close();
+
+    callback caa-search();
+    callback caa-pick(int);
+    callback caa-write();
+    callback caa-close();
+
+    callback batch-mode-toggle();
+    callback batch-open-panel();
+    callback batch-start();
+    callback batch-cancel();
+    callback batch-close();
+
+    // ---------- 顶栏：品牌 + 胶囊导航 ----------
+    // 迷你模式下整块从布局中移除（visible 仍会占最小尺寸，导致窗口压不到 380×140）
+    if !root.mini && !root.immersive : Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 56px;
+        background: root.cfg-theme == 1 ? #050506 : #0f0f17;
+
+        // 1px 底部分隔线（替代整圈描边）
+        Rectangle {
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: #ffffff12;
+        }
+
+        // 空白区=拖拽区，先声明保证按钮点击优先
+        drag-area := TouchArea {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    root.window-drag();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 12px;
+            spacing: 8px;
+
+            // 品牌：24 徽标 + 字标
+            HorizontalLayout {
+                width: 106px;
+                spacing: 8px;
+                alignment: start;
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 8px;
+                    background: @linear-gradient(135deg, #9a8cff 0%, #5b4bd6 100%);
+                    HorizontalLayout {
+                        width: 100%;
+                        height: 100%;
+                        alignment: center;
+                        IMusic { icon-size: 13px; tint: #0b0b10; weight: 2.2px; }
+                    }
+                }
+                Text {
+                    text: "YOTIUM";
+                    color: #f0f0f5;
+                    font-size: 12px;
+                    font-weight: 700;
+                    letter-spacing: 2px;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle { width: 4px; background: transparent; }
+            Rectangle { width: 1px; height: 16px; background: #ffffff14; }
+
+            HorizontalLayout {
+                spacing: 6px;
+                Capsule { label: "曲库"; active: root.route == 0; clicked => { root.route-changed(0); } }
+                Capsule { label: "专辑"; active: root.route == 1; clicked => { root.route-changed(1); } }
+                Capsule { label: "艺人"; active: root.route == 2; clicked => { root.route-changed(2); } }
+                Capsule { label: "歌单"; active: root.route == 3; clicked => { root.route-changed(3); } }
+                Capsule { label: "收藏"; active: root.route == 4; clicked => { root.route-changed(4); } }
+                Capsule { label: "搜索"; active: root.route == 5; clicked => { root.route-changed(5); } }
+                Capsule { label: "统计"; active: root.route == 10; clicked => { root.route-changed(10); } }
+            }
+
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+
+            Text {
+                height: 28px;
+                text: root.status-text;
+                color: #7a7a92;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+                wrap: no-wrap;
+            }
+            Rectangle { width: 1px; height: 16px; background: #ffffff14; }
+            Capsule { label: "设置"; active: root.route == 7; clicked => { root.route-changed(7); } }
+            Rectangle { width: 10px; background: transparent; }
+
+            HorizontalLayout {
+                spacing: 2px;
+                WinBtn { icon: "M5 12h14"; clicked => { root.mini-toggle(); } }
+                WinBtn {
+                    icon: root.immersive ? "M9 4H4v5M15 20h5v-5M15 4h5v5M9 20H4v-5" : "M4 9V4h5M20 15v5h-5M20 9V4h-5M4 15v5h5";
+                    clicked => { root.immersive-toggle(); }
+                }
+                WinBtn { icon: "M12 3v3M12 18v3M3 12h3M18 12h3M12 15a3 3 0 100-6 3 3 0 000 6"; clicked => { root.locate-requested(); } }
+                WinBtn { icon: "M6 6l12 12M18 6L6 18"; danger: true; clicked => { root.window-close(); } }
+            }
+        }
+    }
+
+    // ---------- 内容区 ----------
+    if !root.mini : Rectangle {
+        x: 0;
+        y: root.immersive ? 0px : 56px;
+        width: parent.width;
+        height: root.immersive ? parent.height : parent.height - 56px - 88px;
+        background: root.cfg-theme == 1 ? #000000 : #0b0b10;
+        clip: true;
+
+        // ===== 0 曲库 =====
+        BrowsePage {
+            active: root.route == 0;
+            list-title: "曲库";
+            sort-labels: root.sort-labels;
+            sort-index: root.sort-index;
+            sort-desc: root.sort-desc;
+            sort-changed(i) => { root.sort-changed(i); }
+            sort-dir-toggled => { root.sort-dir-toggled(); }
+            mode: 0;
+            action-label: root.select-mode ? "退出批量" : "批量标签";
+            action2-label: root.select-mode && root.sel-count > 0 ? "开始匹配" : "";
+            note: root.select-mode ? "已选 " + root.sel-count + " 首" : "";
+            select-mode: root.select-mode;
+            empty-text: "还没有曲目，点右上角「选择目录」开始扫描";
+            items: root.route == 0 ? root.rows : [];
+            start: root.rows-start;
+            total: root.route == 0 ? root.rows-total : 0;
+            scroll-y <=> root.scroll-library;
+            row-clicked(i) => { root.row-clicked(i); }
+            row-fav(i) => { root.row-fav(i); }
+            row-add(i) => { root.row-add(i); }
+            row-edit(i) => { root.tag-row-requested(i); }
+            action-clicked => { root.batch-mode-toggle(); }
+            action2-clicked => { root.batch-open-panel(); }
+        }
+
+        // ===== 1 专辑 =====
+        BrowsePage {
+            active: root.route == 1;
+            list-title: "专辑";
+            sort-labels: root.sort-labels;
+            sort-index: root.sort-index;
+            sort-desc: root.sort-desc;
+            sort-changed(i) => { root.sort-changed(i); }
+            sort-dir-toggled => { root.sort-dir-toggled(); }
+            mode: 1;
+            empty-text: "还没有专辑信息";
+            items: root.route == 1 ? root.rows : [];
+            start: root.rows-start;
+            total: root.route == 1 ? root.rows-total : 0;
+            scroll-y <=> root.scroll-albums;
+            row-clicked(i) => { root.row-clicked(i); }
+            row-fav(i) => { root.row-fav(i); }
+            row-add(i) => { root.row-add(i); }
+        }
+
+        // ===== 2 艺人 =====
+        BrowsePage {
+            active: root.route == 2;
+            list-title: "艺人";
+            sort-labels: root.sort-labels;
+            sort-index: root.sort-index;
+            sort-desc: root.sort-desc;
+            sort-changed(i) => { root.sort-changed(i); }
+            sort-dir-toggled => { root.sort-dir-toggled(); }
+            mode: 2;
+            empty-text: "还没有艺人信息";
+            items: root.route == 2 ? root.rows : [];
+            start: root.rows-start;
+            total: root.route == 2 ? root.rows-total : 0;
+            scroll-y <=> root.scroll-artists;
+            row-clicked(i) => { root.row-clicked(i); }
+            row-fav(i) => { root.row-fav(i); }
+            row-add(i) => { root.row-add(i); }
+        }
+
+        // ===== 3 歌单 =====
+        BrowsePage {
+            active: root.route == 3;
+            list-title: "歌单";
+            sort-labels: root.sort-labels;
+            sort-index: root.sort-index;
+            sort-desc: root.sort-desc;
+            sort-changed(i) => { root.sort-changed(i); }
+            sort-dir-toggled => { root.sort-dir-toggled(); }
+            mode: 3;
+            action-label: "新建歌单";
+            empty-text: "还没有歌单，点右上角「新建歌单」；歌曲行的 + 可加入指定歌单";
+            items: root.route == 3 ? root.rows : [];
+            start: root.rows-start;
+            total: root.route == 3 ? root.rows-total : 0;
+            scroll-y <=> root.scroll-playlists;
+            row-clicked(i) => { root.row-clicked(i); }
+            row-fav(i) => { root.row-fav(i); }
+            row-add(i) => { root.row-add(i); }
+            action-clicked => { root.playlist-create(); }
+        }
+
+        // ===== 4 收藏 =====
+        BrowsePage {
+            active: root.route == 4;
+            list-title: "收藏";
+            sort-labels: root.sort-labels;
+            sort-index: root.sort-index;
+            sort-desc: root.sort-desc;
+            sort-changed(i) => { root.sort-changed(i); }
+            sort-dir-toggled => { root.sort-dir-toggled(); }
+            mode: 0;
+            action-label: "最近播放";
+            empty-text: "还没有收藏的曲目，点歌曲行右侧的心形按钮收藏";
+            items: root.route == 4 ? root.rows : [];
+            start: root.rows-start;
+            total: root.route == 4 ? root.rows-total : 0;
+            scroll-y <=> root.scroll-favorites;
+            row-clicked(i) => { root.row-clicked(i); }
+            row-fav(i) => { root.row-fav(i); }
+            row-add(i) => { root.row-add(i); }
+            row-edit(i) => { root.tag-row-requested(i); }
+            action-clicked => { root.open-recents(); }
+        }
+
+        // ===== 9 最近播放 =====
+        BrowsePage {
+            active: root.route == 9;
+            list-title: "最近播放";
+            sort-labels: root.sort-labels;
+            sort-index: root.sort-index;
+            sort-desc: root.sort-desc;
+            sort-changed(i) => { root.sort-changed(i); }
+            sort-dir-toggled => { root.sort-dir-toggled(); }
+            mode: 0;
+            action-label: root.rows-total > 0 ? "清空" : "";
+            empty-text: "还没有播放记录";
+            items: root.route == 9 ? root.rows : [];
+            start: root.rows-start;
+            total: root.route == 9 ? root.rows-total : 0;
+            scroll-y <=> root.scroll-recents;
+            row-clicked(i) => { root.row-clicked(i); }
+            row-fav(i) => { root.row-fav(i); }
+            row-add(i) => { root.row-add(i); }
+            row-edit(i) => { root.tag-row-requested(i); }
+            action-clicked => { root.recents-clear(); }
+        }
+
+        // ===== 5 搜索 =====
+        Page {
+            active: root.route == 5;
+
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 18px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 10px;
+                    alignment: start;
+                    Text { text: "搜索"; color: #f0f0f5; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; vertical-alignment: center; }
+                    Text {
+                        text: root.rows-total + " 条结果";
+                        color: #7a7a92;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    search-sort-btn := SortPicker {
+                        labels: root.sort-labels;
+                        index: root.sort-index;
+                        open: root.search-sort-open;
+                        toggled => { root.search-sort-open = !root.search-sort-open; }
+                    }
+                    SortDirButton {
+                        desc: root.sort-desc;
+                        toggled => { root.sort-dir-toggled(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 40px;
+                    border-radius: 999px;
+                    background: #14141c;
+                    border-width: 1px;
+                    border-color: #ffffff14;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 10px;
+                        ISearch { icon-size: 16px; tint: #6a6a80; }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            text <=> root.search-query;
+                            placeholder-text: "标题 / 艺人 / 专辑，空格分词";
+                            edited(t) => { root.search-changed(t); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 26px;
+                    background: transparent;
+                    Text { x: 10px; width: 34px; text: "#"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                    Text { x: 106px; text: "标题"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                    Text { x: parent.width - 344px; width: 180px; text: "专辑"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                    Text { x: parent.width - 176px; width: 58px; text: "时长"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: transparent;
+
+                    RowList {
+                        width: parent.width;
+                        height: parent.height;
+                        items: root.route == 5 ? root.rows : [];
+                        start: root.rows-start;
+                        total: root.route == 5 ? root.rows-total : 0;
+                        mode: 0;
+                        scroll-y <=> root.scroll-search;
+                        row-clicked(i) => { root.row-clicked(i); }
+                        row-fav(i) => { root.row-fav(i); }
+                        row-add(i) => { root.row-add(i); }
+                    }
+                    if root.rows-total == 0 : EmptyHint {
+                        width: 100%;
+                        height: 100%;
+                        text: root.search-query == "" ? "输入关键词开始搜索" : "没有匹配「" + root.search-query + "」的曲目";
+                    }
+                }
+            }
+
+            if root.search-sort-open : Rectangle {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                background: transparent;
+                z: 90;
+                TouchArea { clicked => { root.search-sort-open = false; } }
+            }
+            SortMenu {
+                x: search-sort-btn.absolute-position.x - parent.absolute-position.x;
+                y: 18px + 36px + 6px;
+                z: 91;
+                labels: root.sort-labels;
+                index: root.sort-index;
+                open: root.search-sort-open;
+                picked(i) => {
+                    root.search-sort-open = false;
+                    root.sort-changed(i);
+                }
+            }
+        }
+
+        // ===== 6 正在播放 =====
+        Page {
+            active: root.route == 6;
+
+            Rectangle {
+                // 背景跟着当前封面的主色走：保留色相，压到深色可读区间
+                background: @linear-gradient(155deg, root.now-bg-top 0%, #0b0b10 55%, root.now-bg-bottom 100%);
+
+                // 可读性遮罩：无论封面多亮，白字与歌词都保持对比
+                Rectangle {
+                    background: #08080c59;
+                }
+
+                HorizontalLayout {
+                    padding: 24px;
+                    padding-top: 16px;
+                    spacing: 32px;
+
+                    Rectangle {
+                        width: 360px;
+                        vertical-stretch: 1;
+                        background: transparent;
+
+                        Rectangle {
+                            width: 320px;
+                            height: 320px;
+                            x: (parent.width - 320px) / 2;
+                            y: (parent.height - 320px) / 2;
+                            border-radius: 160px;
+                            background: @linear-gradient(135deg, root.now-accent-deep 0%, #0f0f15 55%, #171120 100%);
+                            border-width: 1px;
+                            border-color: #ffffff14;
+                            transform-rotation: root.vinyl-angle;
+
+                            Rectangle {
+                                x: 6px; y: 6px;
+                                width: 308px; height: 308px;
+                                border-radius: 154px;
+                                border-width: 1px;
+                                border-color: #ffffff10;
+                                background: transparent;
+                            }
+                            Rectangle {
+                                x: 22px; y: 22px;
+                                width: 276px; height: 276px;
+                                border-radius: 138px;
+                                border-width: 1px;
+                                border-color: #ffffff09;
+                                background: transparent;
+                            }
+                            Rectangle {
+                                x: 38px; y: 38px;
+                                width: 244px; height: 244px;
+                                border-radius: 122px;
+                                border-width: 1px;
+                                border-color: #ffffff09;
+                                background: transparent;
+                            }
+                            Rectangle {
+                                x: 54px; y: 54px;
+                                width: 212px; height: 212px;
+                                border-radius: 106px;
+                                border-width: 1px;
+                                border-color: #ffffff09;
+                                background: transparent;
+                            }
+
+                            Rectangle {
+                                x: 70px; y: 70px;
+                                width: 180px; height: 180px;
+                                border-radius: 90px;
+                                clip: true;
+                                background: #191921;
+
+                                Image {
+                                    source: root.now-cover;
+                                    width: 100%;
+                                    height: 100%;
+                                    image-fit: cover;
+                                }
+                            }
+
+                            Rectangle {
+                                x: 155px; y: 92px;
+                                width: 10px; height: 16px;
+                                border-radius: 5px;
+                                background: #ffffffb8;
+                            }
+
+                            Rectangle {
+                                x: 157px; y: 157px;
+                                width: 6px; height: 6px;
+                                border-radius: 3px;
+                                background: #08080b;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        vertical-stretch: 1;
+                        spacing: 6px;
+
+                        // 顶部：返回来源列表 + 最近播放
+                        HorizontalLayout {
+                            height: 28px;
+                            spacing: 8px;
+                            Capsule {
+                                label: "← " + (root.now-origin == 8 ? root.detail-title : root.route-titles[root.now-origin]);
+                                clicked => { root.now-back(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                            Capsule { label: "最近播放"; clicked => { root.open-recents(); } }
+                        }
+
+                        Text {
+                            text: "正在播放";
+                            color: #8b7fc0;
+                            font-size: 10px;
+                            letter-spacing: 3px;
+                        }
+                        Text {
+                            text: root.now-title;
+                            color: #f7f5ff;
+                            font-size: 20px;
+                            font-weight: 700;
+                            overflow: elide;
+                            wrap: no-wrap;
+                        }
+                        Text {
+                            text: root.now-artist;
+                            color: #b4aed2;
+                            font-size: 13px;
+                            overflow: elide;
+                            wrap: no-wrap;
+                        }
+                        Text {
+                            text: root.now-album;
+                            color: #726c8c;
+                            font-size: 11px;
+                            overflow: elide;
+                            wrap: no-wrap;
+                        }
+                        if root.lyric-note != "" : Text {
+                            text: root.lyric-note;
+                            color: #9a90c0;
+                            font-size: 11px;
+                        }
+
+                        Rectangle { height: 6px; background: transparent; }
+
+                        // 歌词主体：可用高度整块撑开，行距 36，点任意行跳转
+                        lyric_box := Rectangle {
+                            vertical-stretch: 1;
+                            // 歌词内容比可视区高，必须允许收缩，否则会把窗口最小高度撑大
+                            min-height: 0px;
+                            border-radius: 12px;
+                            background: #0a0a0f59;
+                            clip: true;
+
+                            property <length> line-h: 36px;
+                            property <length> pad-v: 18px;
+                            // 当前行垂直居中，并夹在可滚动范围内（负值向上）
+                            property <length> content-y:
+                                root.lyric-index < 0 || root.lyrics.length == 0
+                                ? 0px
+                                : Math.max(
+                                    Math.min(0px, lyric_box.height - (36px * root.lyrics.length + 36px)),
+                                    Math.min(0px, lyric_box.height / 2 - (36px + root.lyric-index * 36px))
+                                );
+
+                            Rectangle {
+                                y: lyric_box.content-y;
+                                width: 100%;
+                                height: 36px + 36px * root.lyrics.length;
+                                min-height: 0px;
+                                background: transparent;
+
+                                for line[i] in root.lyrics : Rectangle {
+                                    x: 24px;
+                                    y: 18px + i * 36px;
+                                    width: parent.width - 48px;
+                                    height: 36px;
+                                    background: transparent;
+
+                                    Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: line.text;
+                                        color: i == root.lyric-index ? #f4f0ff : #918aa8;
+                                        font-size: i == root.lyric-index ? 16px : 14px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        wrap: no-wrap;
+                                    }
+                                    TouchArea {
+                                        clicked => {
+                                            if (line.time >= 0.0) {
+                                                root.lyric-seek(line.time);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.lyrics.length == 0 : Text {
+                                text: "无内嵌歌词";
+                                color: #4d4d60;
+                                font-size: 13px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ===== 7 设置 =====
+        Page {
+            active: root.route == 7;
+
+            Flickable {
+                width: parent.width;
+                height: parent.height;
+                content-width: self.width;
+                content-height: settings_col.preferred-height + 40px;
+
+                settings_col := VerticalLayout {
+                    x: 26px;
+                    y: 22px;
+                    width: parent.width - 52px;
+                    spacing: 10px;
+
+                    Text { text: "设置"; color: #f0f0f5; font-size: 22px; font-weight: 700; }
+                    Text { text: "改动即时生效并写入本地数据库"; color: #7a7a92; font-size: 12px; }
+
+                    // ---- 曲库目录 ----
+                    Rectangle {
+                        height: roots_col.preferred-height + 36px;
+                        border-radius: 12px;
+                        background: #12121a;
+                        border-width: 1px;
+                        border-color: #ffffff12;
+
+                        roots_col := VerticalLayout {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                height: 26px;
+                                spacing: 10px;
+                                Text {
+                                    text: "曲库目录";
+                                    color: #dcdce8;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: root.lib-roots.length == 0 ? "未添加目录" : root.lib-roots.length + " 个目录";
+                                    color: #6a6a80;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Capsule { label: "添加目录"; clicked => { root.settings-add-root(); } }
+                                Capsule { label: "重新扫描"; clicked => { root.settings-rescan(); } }
+                            }
+
+                            for p[i] in root.lib-roots : Rectangle {
+                                height: 24px;
+                                border-radius: 6px;
+                                background: #0e0e14;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 6px;
+                                    spacing: 8px;
+                                    Text {
+                                        text: p;
+                                        color: #9a9aae;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        wrap: no-wrap;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Capsule { label: "移除"; clicked => { root.settings-remove-root(i); } }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- 在线源 ----
+                    Rectangle {
+                        height: 132px;
+                        border-radius: 12px;
+                        background: #12121a;
+                        border-width: 1px;
+                        border-color: #ffffff12;
+
+                        VerticalLayout {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            spacing: 4px;
+
+                            HorizontalLayout {
+                                height: 26px;
+                                spacing: 10px;
+                                Text { text: "在线歌词与封面源"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Text { text: "离线内嵌标签始终可用"; color: #5f5f74; font-size: 10px; vertical-alignment: center; }
+                            }
+                            HorizontalLayout {
+                                height: 26px;
+                                spacing: 8px;
+                                Text { text: "LRCLIB 歌词（默认开）"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Capsule {
+                                    label: root.cfg-lrclib ? "已开启" : "已关闭";
+                                    active: root.cfg-lrclib;
+                                    clicked => { root.settings-toggle("lrclib"); }
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 26px;
+                                spacing: 8px;
+                                Text { text: "Cover Art Archive 封面（默认开）"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Capsule {
+                                    label: root.cfg-coverart ? "已开启" : "已关闭";
+                                    active: root.cfg-coverart;
+                                    clicked => { root.settings-toggle("coverart"); }
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 26px;
+                                spacing: 8px;
+                                Text { text: "实验源（预留，未接入）"; color: #7a7a90; font-size: 12px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Capsule {
+                                    label: root.cfg-exp-source ? "已开启" : "已关闭";
+                                    active: root.cfg-exp-source;
+                                    clicked => { root.settings-toggle("exp"); }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- 标签写回 ----
+                    Rectangle {
+                        height: 58px;
+                        border-radius: 12px;
+                        background: #12121a;
+                        border-width: 1px;
+                        border-color: #ffffff12;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                vertical-stretch: 1;
+                                spacing: 2px;
+                                alignment: center;
+                                Text { text: "标签写回前备份"; color: #dcdce8; font-size: 13px; }
+                                Text { text: "写回时先在同目录生成 .bak 副本"; color: #6a6a80; font-size: 11px; }
+                            }
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                            Capsule {
+                                label: root.cfg-tag-backup ? "已开启" : "已关闭";
+                                active: root.cfg-tag-backup;
+                                clicked => { root.settings-toggle("tagbackup"); }
+                            }
+                        }
+                    }
+
+                    // ---- 外观 ----
+                    Rectangle {
+                        height: 100px;
+                        border-radius: 12px;
+                        background: #12121a;
+                        border-width: 1px;
+                        border-color: #ffffff12;
+
+                        VerticalLayout {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                height: 26px;
+                                spacing: 8px;
+                                Text { text: "主题"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Capsule { label: "暗紫"; active: root.cfg-theme == 0; clicked => { root.settings-theme(0); } }
+                                Capsule { label: "纯黑"; active: root.cfg-theme == 1; clicked => { root.settings-theme(1); } }
+                            }
+                            HorizontalLayout {
+                                height: 26px;
+                                spacing: 8px;
+                                Text { text: "窗口不透明度"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                CtrlBtn {
+                                    kind: 6;
+                                    btn-size: 28px;
+                                    clicked => { root.settings-opacity(Math.max(0.4, root.cfg-opacity - 0.05)); }
+                                }
+                                Text {
+                                    text: Math.round(root.cfg-opacity * 100) + "%";
+                                    color: #b8b8ca;
+                                    font-size: 12px;
+                                    width: 46px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                CtrlBtn {
+                                    kind: 7;
+                                    btn-size: 28px;
+                                    clicked => { root.settings-opacity(Math.min(1.0, root.cfg-opacity + 0.05)); }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- 窗口与托盘 ----
+                    Rectangle {
+                        height: 86px;
+                        border-radius: 12px;
+                        background: #12121a;
+                        border-width: 1px;
+                        border-color: #ffffff12;
+
+                        VerticalLayout {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                height: 26px;
+                                spacing: 8px;
+                                Text { text: "关闭主窗口时"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Capsule {
+                                    label: "最小化到托盘";
+                                    active: root.cfg-close-tray;
+                                    clicked => { root.settings-close-mode(true); }
+                                }
+                                Capsule {
+                                    label: "直接退出";
+                                    active: !root.cfg-close-tray;
+                                    clicked => { root.settings-close-mode(false); }
+                                }
+                            }
+                            Text {
+                                text: root.hotkey-text;
+                                color: #6a6a80;
+                                font-size: 11px;
+                                overflow: elide;
+                                wrap: no-wrap;
+                            }
+                        }
+                    }
+
+                    // ---- 关于 ----
+                    Rectangle {
+                        height: 58px;
+                        border-radius: 12px;
+                        background: #12121a;
+                        border-width: 1px;
+                        border-color: #ffffff12;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                vertical-stretch: 1;
+                                spacing: 2px;
+                                alignment: center;
+                                Text { text: "关于"; color: #dcdce8; font-size: 13px; }
+                                Text { text: root.about-text; color: #6a6a80; font-size: 11px; overflow: elide; wrap: no-wrap; }
+                            }
+                        }
+                    }
+
+                    // ---- 诊断 ----
+                    Rectangle {
+                        height: 58px;
+                        border-radius: 12px;
+                        background: #12121a;
+                        border-width: 1px;
+                        border-color: #ffffff12;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                vertical-stretch: 1;
+                                spacing: 2px;
+                                alignment: center;
+                                Text { text: "诊断"; color: #dcdce8; font-size: 13px; }
+                                Text { text: "滚动压测与性能叠加，仅用于验收"; color: #6a6a80; font-size: 11px; }
+                            }
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                            Capsule { label: "滚动压测"; clicked => { root.scroll-test-requested(); } }
+                            Capsule { label: "性能叠加"; active: root.show-perf; clicked => { root.toggle-perf(); } }
+                        }
+                    }
+
+                    if root.show-perf : Rectangle {
+                        height: perf_lines.preferred-height + 24px;
+                        border-radius: 12px;
+                        background: #0f1512;
+                        border-width: 1px;
+                        border-color: #1b2a22;
+
+                        perf_lines := Text {
+                            x: 14px;
+                            y: 12px;
+                            width: parent.width - 28px;
+                            text: root.perf-text;
+                            color: #8ef0b8;
+                            font-family: "Consolas";
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    Rectangle { height: 10px; background: transparent; }
+                }
+            }
+        }
+
+        // ===== 8 详情（专辑 / 艺人 / 歌单） =====
+        Page {
+            active: root.route == 8;
+
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 16px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 10px;
+                    Capsule {
+                        label: "返回";
+                        clicked => { root.detail-back(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                }
+
+                HorizontalLayout {
+                    height: 150px;
+                    spacing: 20px;
+
+                    Rectangle {
+                        width: 150px;
+                        height: 150px;
+                        border-radius: 16px;
+                        background: @linear-gradient(150deg, root.now-accent-deep 0%, #1b1b23 85%);
+                        clip: true;
+
+                        IMusic { x: 53px; y: 53px; icon-size: 44px; tint: #3a3a48; }
+                        Image {
+                            source: root.detail-cover;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: cover;
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        vertical-stretch: 1;
+                        spacing: 6px;
+                        alignment: start;
+
+                        Rectangle { vertical-stretch: 1; background: transparent; }
+
+                        Text {
+                            text: root.detail-title;
+                            color: #f4f2ff;
+                            font-size: 22px;
+                            font-weight: 700;
+                            overflow: elide;
+                            wrap: no-wrap;
+                        }
+                        Text {
+                            text: root.detail-sub;
+                            color: #8f8aa8;
+                            font-size: 12px;
+                            overflow: elide;
+                            wrap: no-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Capsule { label: "播放全部"; active: true; clicked => { root.detail-play-all(); } }
+                            if root.detail-is-playlist : Capsule {
+                                label: "重命名";
+                                clicked => { root.detail-rename(); }
+                            }
+                            if root.detail-is-playlist : Capsule {
+                                label: "描述";
+                                clicked => { root.detail-desc(); }
+                            }
+                            if root.detail-is-playlist : Capsule {
+                                label: "清空";
+                                clicked => { root.detail-clear(); }
+                            }
+                            if root.detail-is-playlist : Capsule {
+                                label: "删除";
+                                clicked => { root.detail-delete(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                            detail-sort-btn := SortPicker {
+                                labels: root.sort-labels;
+                                index: root.sort-index;
+                                open: root.detail-sort-open;
+                                toggled => { root.detail-sort-open = !root.detail-sort-open; }
+                            }
+                            SortDirButton {
+                                desc: root.sort-desc;
+                                toggled => { root.sort-dir-toggled(); }
+                            }
+                        }
+                        Rectangle { vertical-stretch: 1; background: transparent; }
+                    }
+                }
+
+                Rectangle {
+                    height: 26px;
+                    background: transparent;
+                    Text { x: 10px; width: 34px; text: "#"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                    Text { x: 106px; text: "标题"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                    Text { x: parent.width - 344px; width: 180px; text: "专辑"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                    Text { x: parent.width - 176px; width: 58px; text: "时长"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: transparent;
+
+                    RowList {
+                        width: parent.width;
+                        height: parent.height;
+                        items: root.route == 8 ? root.detail-rows : [];
+                        start: root.detail-start;
+                        total: root.route == 8 ? root.detail-total : 0;
+                        mode: 0;
+                        editable: root.detail-is-playlist;
+                        scroll-y <=> root.scroll-detail;
+                        row-clicked(i) => { root.detail-row-clicked(i); }
+                        row-fav(i) => { root.detail-row-fav(i); }
+                        row-add(i) => { root.detail-row-add(i); }
+                        row-up(i) => { root.detail-row-up(i); }
+                        row-down(i) => { root.detail-row-down(i); }
+                        row-remove(i) => { root.detail-row-remove(i); }
+                    }
+                    if root.detail-total == 0 : EmptyHint {
+                        width: 100%;
+                        height: 100%;
+                        text: "这个列表还是空的";
+                    }
+                }
+            }
+
+            if root.detail-sort-open : Rectangle {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                background: transparent;
+                z: 90;
+                TouchArea { clicked => { root.detail-sort-open = false; } }
+            }
+            SortMenu {
+                x: detail-sort-btn.absolute-position.x - parent.absolute-position.x;
+                y: detail-sort-btn.absolute-position.y - parent.absolute-position.y + 34px;
+                z: 91;
+                labels: root.sort-labels;
+                index: root.sort-index;
+                open: root.detail-sort-open;
+                picked(i) => {
+                    root.detail-sort-open = false;
+                    root.sort-changed(i);
+                }
+            }
+        }
+
+        // ===== 10 音乐统计 =====
+        StatsPage {
+            active: root.route == 10;
+            total-duration: root.stat-duration;
+            total-plays: root.stat-plays;
+            avg-duration: root.stat-avg;
+            completed-text: root.stat-completed;
+            tops: root.stat-tops;
+            heat-cells: root.heat-cells;
+            heat-ticks: root.heat-ticks;
+            heat-gran: root.heat-gran;
+            heat-rows: root.heat-rows;
+            heat-cols: root.heat-cols;
+            heat-summary: root.heat-summary;
+            heat-hover <=> root.heat-hover;
+            heat-gran-changed(m) => { root.heat-gran-changed(m); }
+            top-clicked(i) => { root.stat-top-clicked(i); }
+        }
+
+        // 切页遮罩（纯色幕布，Rust 60Hz 驱动 veil）
+        // 固定满窗 + 只改颜色 alpha：不再改 height，避免每帧整窗重排；
+        // 低帧率下硬边下扫会呈现 2–4 帧台阶，整体淡入淡出的台阶感明显更弱。
+        Rectangle {
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            visible: root.veil > 0.001;
+            background: rgba(22, 16, 31, root.veil);
+        }
+    }
+
+    // ---------- 底部播放条 ----------
+    if !root.mini && !root.immersive : Rectangle {
+        x: 0;
+        y: parent.height - 88px;
+        width: parent.width;
+        height: 88px;
+        background: root.cfg-theme == 1 ? #050506 : #0f0f17;
+
+        // 纵向分三层：进度区（含两端时间）｜控制行｜（左侧曲目胶囊 / 中间控制 / 右侧动作）
+        // 进度区与控制行之间留 10px，播放圆完整显示
+
+        // ---- 进度区：时间 + 轨道（y 6..24） ----
+        Text {
+            x: 20px;
+            y: 6px;
+            width: 46px;
+            height: 16px;
+            text: root.position-text;
+            color: #6a6a80;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+        Text {
+            x: parent.width - 66px;
+            y: 6px;
+            width: 46px;
+            height: 16px;
+            text: root.duration-text;
+            color: #6a6a80;
+            font-size: 11px;
+            horizontal-alignment: end;
+            vertical-alignment: center;
+        }
+        property <length> track-x: 76px;
+        property <length> track-w: parent.width - 152px;
+        property <float> bar-ratio: root.drag-ratio >= 0 ? root.drag-ratio : root.position;
+
+        Rectangle {
+            x: track-x;
+            y: 12px;
+            width: track-w;
+            height: 3px;
+            border-radius: 2px;
+            background: #26262f;
+        }
+        Rectangle {
+            x: track-x;
+            y: 12px;
+            height: 3px;
+            width: track-w * bar-ratio;
+            border-radius: 2px;
+            background: @linear-gradient(90deg, #6a55e0 0%, #9a89ff 100%);
+        }
+        // 进度头：8px 圆点，始终在真实播放位置
+        Rectangle {
+            x: track-x + track-w * bar-ratio - 4px;
+            y: 9.5px;
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: #ffffff;
+            visible: root.position > 0 || root.drag-ratio >= 0;
+        }
+        // 悬停预览：只多显示一条竖线和空心点，真实播放点不跟着鼠标跑
+        Rectangle {
+            x: bar_hover.preview-x - 0.5px;
+            y: 8px;
+            width: 1px;
+            height: 11px;
+            background: #ffffff47;
+            visible: bar_hover.has-hover && !bar_hover.dragging;
+        }
+        Rectangle {
+            x: bar_hover.preview-x - 4px;
+            y: 9.5px;
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: #ffffffa8;
+            background: transparent;
+            visible: bar_hover.has-hover && !bar_hover.dragging;
+        }
+        bar_hover := TouchArea {
+            x: track-x;
+            y: 0;
+            width: track-w;
+            height: 26px;
+            property <bool> dragging: false;
+            property <length> preview-x: Math.max(0px, Math.min(self.width - 1px, self.mouse-x));
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    self.dragging = true;
+                    root.drag-ratio = Math.min(1, Math.max(0, self.mouse-x / self.width));
+                }
+                if (e.kind == PointerEventKind.move && self.dragging) {
+                    root.drag-ratio = Math.min(1, Math.max(0, self.mouse-x / self.width));
+                }
+                if (e.kind == PointerEventKind.up) {
+                    root.drag-ratio = -1;
+                    root.seek-requested(Math.min(1, Math.max(0, self.mouse-x / self.width)));
+                    self.dragging = false;
+                }
+            }
+        }
+
+        // ---- 左：当前曲目胶囊（y 34..80，中线 57） ----
+        Rectangle {
+            x: 20px;
+            y: 34px;
+            width: 232px;
+            height: 46px;
+            border-radius: 999px;
+            background: #ffffff08;
+            border-width: 1px;
+            border-color: now_hover.has-hover ? #ffffff1f : #ffffff0f;
+
+            Rectangle {
+                x: 4px;
+                y: 4px;
+                width: 38px;
+                height: 38px;
+                border-radius: 10px;
+                background: @linear-gradient(160deg, root.now-accent-deep 0%, #1b1b23 80%);
+                clip: true;
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        IMusic { icon-size: 16px; tint: #3a3a48; }
+                    }
+                }
+                Image {
+                    source: root.now-cover;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: cover;
+                }
+            }
+            Text {
+                x: 52px;
+                y: 9px;
+                width: 168px;
+                height: 14px;
+                text: root.now-title;
+                color: #f0f0f5;
+                font-size: 12px;
+                overflow: elide;
+                wrap: no-wrap;
+                vertical-alignment: center;
+            }
+            Text {
+                x: 52px;
+                y: 24px;
+                width: 168px;
+                height: 13px;
+                text: root.now-artist;
+                color: #7a7a92;
+                font-size: 11px;
+                overflow: elide;
+                wrap: no-wrap;
+                vertical-alignment: center;
+            }
+            now_hover := TouchArea { clicked => { root.open-now(); } }
+        }
+
+        // ---- 中：播放控制组（206 宽，整体居中，中线 57） ----
+        CtrlBtn {
+            x: (parent.width - 206px) / 2;
+            y: 43px;
+            kind: 2;
+            btn-size: 28px;
+            on: root.repeat-mode != 0;
+            clicked => { root.cycle-repeat(); }
+        }
+        // 单曲循环角标：固定在按钮内右下，不参与横向排布
+        Text {
+            x: (parent.width - 206px) / 2 + 17px;
+            y: 56px;
+            width: 10px;
+            height: 12px;
+            text: root.repeat-mode == 2 ? "1" : "";
+            color: #c0b4ff;
+            font-size: 9px;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+        CtrlBtn {
+            x: (parent.width - 206px) / 2 + 36px;
+            y: 43px;
+            kind: 3;
+            btn-size: 28px;
+            on: root.shuffle-on;
+            clicked => { root.toggle-shuffle(); }
+        }
+        CtrlBtn {
+            x: (parent.width - 206px) / 2 + 78px;
+            y: 41px;
+            kind: 0;
+            btn-size: 32px;
+            clicked => { root.prev-requested(); }
+        }
+        Rectangle {
+            x: (parent.width - 206px) / 2 + 120px;
+            y: 35px;
+            width: 44px;
+            height: 44px;
+            border-radius: 22px;
+            background: b_play.has-hover
+                ? @linear-gradient(135deg, #ab9bff 0%, #7563f0 100%)
+                : @linear-gradient(135deg, #9a89ff 0%, #6450e0 100%);
+            transform-scale-x: b_play.pressed ? 0.94 : 1.0;
+            transform-scale-y: b_play.pressed ? 0.94 : 1.0;
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                HorizontalLayout {
+                    alignment: center;
+                    if root.is-playing : IPause { icon-size: 16px; tint: #ffffff; }
+                    if !root.is-playing : IPlay { icon-size: 16px; tint: #ffffff; }
+                }
+            }
+            b_play := TouchArea { clicked => { root.toggle-play(); } }
+        }
+        CtrlBtn {
+            x: (parent.width - 206px) / 2 + 174px;
+            y: 41px;
+            kind: 1;
+            btn-size: 32px;
+            clicked => { root.next-requested(); }
+        }
+
+        // ---- 右：播放动作 ｜ 工具与窗口（右对齐，中线 57） ----
+        HorizontalLayout {
+            x: 0;
+            y: 34px;
+            width: 100%;
+            height: 46px;
+            alignment: end;
+            padding-right: 20px;
+            spacing: 10px;
+
+            CtrlBtn {
+                kind: 4;
+                on: root.is-fav;
+                clicked => { root.toggle-current-fav(); }
+            }
+            CtrlBtn {
+                kind: 5;
+                clicked => { root.add-current(); }
+            }
+            Rectangle { width: 1px; height: 18px; background: #ffffff14; }
+            IVolume { icon-size: 18px; tint: #7a7a92; }
+            Slider {
+                width: 64px;
+                height: 20px;
+                value: root.volume * 100;
+                minimum: 0;
+                maximum: 100;
+                changed(v) => { root.volume-changed(v / 100); }
+            }
+            Rectangle { width: 1px; height: 18px; background: #ffffff14; }
+            Capsule { label: "迷你"; clicked => { root.mini-toggle(); } }
+            Capsule { label: "标签"; clicked => { root.tag-open-requested(); } }
+        }
+    }
+
+    // ---------- 迷你窗内容（380×140 时铺满整窗） ----------
+    // 注意：set_size 后 root.width 不会跟着变，MiniBar 内部一律按固定 380 逻辑宽排版
+    MiniBar {
+        visible: root.mini;
+        x: 0;
+        y: 0;
+        width: 380px;
+        height: 140px;
+        art: root.now-cover;
+        has-cover: root.has-now-cover;
+        title: root.now-title;
+        artist: root.now-artist;
+        position: root.position;
+        playing: root.is-playing;
+        pos-text: root.position-text;
+        dur-text: root.duration-text;
+        accent: root.now-accent;
+        toggle-play => { root.toggle-play(); }
+        prev => { root.prev-requested(); }
+        next => { root.next-requested(); }
+        expand => { root.mini-toggle(); }
+    }
+
+    // 弹窗放最后，盖住内容区与控制栏
+    Modal {
+        open: root.modal-open;
+        title: root.modal-title;
+        hint: root.modal-hint;
+        is-picker: root.modal-is-picker;
+        show-input: root.modal-show-input;
+        edit-text <=> root.modal-input;
+        ok-label: root.modal-ok-label;
+        danger: root.modal-danger;
+        items: root.modal-items;
+        ok => { root.modal-ok(); }
+        pick(i) => { root.modal-pick(i); }
+        cancel => { root.modal-cancel(); }
+    }
+
+    // ---------- P8 覆盖层 ----------
+    TagEditor {
+        open: root.tag-open;
+        file: root.tag-file;
+        f-title <=> root.tag-field-title;
+        f-artist <=> root.tag-field-artist;
+        f-album <=> root.tag-field-album;
+        f-year <=> root.tag-field-year;
+        f-track <=> root.tag-field-track;
+        status: root.tag-status;
+        busy: root.tag-busy;
+        tab <=> root.tag-tab;
+        lyrics: root.tag-lyrics;
+        has-lyrics: root.tag-has-lyrics;
+        art: root.tag-cover;
+        has-cover: root.tag-has-cover;
+        save => { root.tag-save(); }
+        close => { root.tag-close(); }
+        tab-changed(t) => { root.tag-tab-changed(t); }
+        lyrics-clear => { root.tag-lyrics-clear(); }
+        cover-local => { root.tag-cover-local(); }
+        cover-clear => { root.tag-cover-clear(); }
+        lyrics-online => { root.tag-lyrics-online(); }
+        cover-online => { root.tag-cover-online(); }
+    }
+
+    LyricsPicker {
+        open: root.lrc-open;
+        q-title <=> root.lrc-q-title;
+        q-artist <=> root.lrc-q-artist;
+        status: root.lrc-status;
+        items: root.lrc-items;
+        sel: root.lrc-sel;
+        preview: root.lrc-preview;
+        to-file <=> root.lrc-to-file;
+        search => { root.lrc-search(); }
+        pick(i) => { root.lrc-pick(i); }
+        write => { root.lrc-write(); }
+        close => { root.lrc-close(); }
+    }
+
+    CoverPicker {
+        open: root.caa-open;
+        q-title <=> root.caa-q-title;
+        q-artist <=> root.caa-q-artist;
+        status: root.caa-status;
+        items: root.caa-items;
+        sel: root.caa-sel;
+        search => { root.caa-search(); }
+        pick(i) => { root.caa-pick(i); }
+        write => { root.caa-write(); }
+        close => { root.caa-close(); }
+    }
+
+    BatchPanel {
+        open: root.batch-open;
+        threshold <=> root.batch-threshold;
+        status: root.batch-status;
+        progress: root.batch-progress;
+        running: root.batch-running;
+        start => { root.batch-start(); }
+        cancel => { root.batch-cancel(); }
+        close => { root.batch-close(); }
+    }
+
+    // 沉浸模式下 Esc 退出
+    if root.immersive : FocusScope {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == "\u{1b}") {
+                root.immersive-toggle();
+                accept
+            } else {
+                reject
+            }
+        }
+    }
+}

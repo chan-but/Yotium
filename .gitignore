@@ -1,0 +1,40 @@
+# ---------- Rust 构建产物 ----------
+/target/
+
+# ---------- 打包与安装包 ----------
+/dist/
+*.exe
+*.msi
+*.pdb
+*.ilk
+
+# ---------- 本地压测/测试用合成曲库（体积大，可重新生成） ----------
+/_biglib/
+/_testlib/
+
+# ---------- 运行期数据与缓存（真实曲库、数据库、封面缓存均不入库） ----------
+/data/
+/.data/
+/covers/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# ---------- 日志与临时截图 ----------
+*.log
+/bench.log
+/shot*.png
+/ui_bar*.png
+/ui_now*.png
+
+# ---------- 编辑器 / 系统临时文件 ----------
+*.bak
+*.tmp
+*.orig
+*.rej
+*.swp
+*~
+.DS_Store
+Thumbs.db

@@ -1,0 +1,31 @@
+[package]
+name = "yotium"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[dependencies]
+slint = { version = "1.18", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-femtovg",
+] }
+lofty = "0.25"
+symphonia = { version = "0.5.5", features = ["mp3", "flac", "wav", "pcm"] }
+cpal = "0.15"
+ringbuf = "0.6"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+walkdir = "2"
+crossbeam-channel = "0.5"
+rfd = "0.15"
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[build-dependencies]
+slint-build = "1.18"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
