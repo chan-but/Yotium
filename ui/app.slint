@@ -1774,7 +1774,7 @@ component TagEditor inherits Rectangle {
                 y: 100px;
                 width: 422px;
                 height: 40px;
-                text: "歌词来自 LRCLIB，封面来自 Cover Art Archive。";
+                text: "歌词来自 LRCLIB，封面来自 iTunes（优先）或 Cover Art Archive。";
                 color: #4f4f63;
                 font-size: 11px;
                 wrap: word-wrap;
@@ -2042,7 +2042,7 @@ component CoverPicker inherits Rectangle {
         Text {
             x: 22px;
             y: 18px;
-            text: "在线封面（Cover Art Archive）";
+            text: "在线封面（iTunes / Cover Art Archive）";
             color: #f0f0f7;
             font-size: 16px;
             font-weight: 700;
@@ -2412,6 +2412,7 @@ export component AppWindow inherits Window {
 
     // ---------- 设置页 ----------
     in-out property <bool> cfg-lrclib: true;
+    in-out property <bool> cfg-itunes: true;
     in-out property <bool> cfg-coverart: true;
     in-out property <bool> cfg-exp-source: false;
     in-out property <bool> cfg-tag-backup: true;
@@ -3294,7 +3295,7 @@ export component AppWindow inherits Window {
 
                     // ---- 在线源 ----
                     Rectangle {
-                        height: 132px;
+                        height: 208px;
                         border-radius: 12px;
                         background: #12121a;
                         border-width: 1px;
@@ -3327,6 +3328,17 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 height: 26px;
                                 spacing: 8px;
+                                Text { text: "iTunes Search 封面兜底（默认开）"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Capsule {
+                                    label: root.cfg-itunes ? "已开启" : "已关闭";
+                                    active: root.cfg-itunes;
+                                    clicked => { root.settings-toggle("itunes"); }
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 26px;
+                                spacing: 8px;
                                 Text { text: "Cover Art Archive 封面（默认开）"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Capsule {
@@ -3338,13 +3350,19 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 height: 26px;
                                 spacing: 8px;
-                                Text { text: "实验源（预留，未接入）"; color: #7a7a90; font-size: 12px; vertical-alignment: center; }
+                                Text { text: "中文实验源（网易/QQ/酷我/酷狗，默认关）"; color: #7a7a90; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Capsule {
                                     label: root.cfg-exp-source ? "已开启" : "已关闭";
                                     active: root.cfg-exp-source;
                                     clicked => { root.settings-toggle("exp"); }
                                 }
+                            }
+                            Text {
+                                text: "实验源属于非官方接口：受版权限制的曲目可能取不到，接口也可能随时失效；保持关闭时不会发起任何后台请求。封面检索顺序为 iTunes 优先，失败再回落 Cover Art Archive。";
+                                color: #5f5f74;
+                                font-size: 10px;
+                                wrap: word-wrap;
                             }
                         }
                     }

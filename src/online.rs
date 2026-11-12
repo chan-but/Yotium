@@ -5,6 +5,8 @@
 use crate::net::{self, Value};
 
 const UA_TIMEOUT: u32 = 8000;
+/// LRCLIB 实测在这类境外线路上单次搜索要 80 秒以上，8 秒必超时，单独放宽
+const LRCLIB_TIMEOUT: u32 = 45000;
 
 #[derive(Clone, Debug)]
 pub struct LrcHit {
@@ -30,7 +32,10 @@ fn text(v: Option<&Value>) -> String {
 }
 
 /// 按曲目信息检索 LRCLIB，最多 20 条。
-pub fn search_lyrics(title: &str, artist: &str, album: &str) -> Result<Vec<LrcHit>, String> {
+/// 不把专辑名带进检索：LRCLIB 对 album_name 是硬过滤，标签里的专辑常常是错的
+/// （实测「因为你 / 方大同」带上 album_name 直接超时或 0 条，去掉后能拿到结果）。
+/// 曲名 + 艺人没结果时再退一步只按曲名找。
+pub fn search_lyrics(title: &str, artist: &str, _album: &str) -> Result<Vec<LrcHit>, String> {
     let mut url = format!(
         "https://lrclib.net/api/search?track_name={}",
         net::url_encode(title.trim())
@@ -38,12 +43,24 @@ pub fn search_lyrics(title: &str, artist: &str, album: &str) -> Result<Vec<LrcHi
     if !artist.trim().is_empty() {
         url.push_str(&format!("&artist_name={}", net::url_encode(artist.trim())));
     }
-    if !album.trim().is_empty() {
-        url.push_str(&format!("&album_name={}", net::url_encode(album.trim())));
-    }
-    let body = net::get(&url, UA_TIMEOUT).map_err(|e| format!("LRCLIB 请求失败：{e}"))?;
+    let body = net::get(&url, LRCLIB_TIMEOUT).map_err(|e| format!("LRCLIB 请求失败：{e}"))?;
     let root = net::parse(&body).map_err(|e| format!("LRCLIB 响应解析失败：{e}"))?;
-    let arr = root.arr();
+    let mut out = collect_lrc(root.arr(), title);
+    if out.is_empty() && !artist.trim().is_empty() {
+        let url2 = format!(
+            "https://lrclib.net/api/search?track_name={}",
+            net::url_encode(title.trim())
+        );
+        if let Ok(body2) = net::get(&url2, LRCLIB_TIMEOUT) {
+            if let Ok(root2) = net::parse(&body2) {
+                out = collect_lrc(root2.arr(), title);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn collect_lrc(arr: &[Value], title: &str) -> Vec<LrcHit> {
     let mut out = Vec::new();
     for item in arr.iter().take(20) {
         let synced = item
@@ -66,12 +83,103 @@ pub fn search_lyrics(title: &str, artist: &str, album: &str) -> Result<Vec<LrcHi
             plain,
         });
     }
-    Ok(out)
+    out
 }
 
-/// 先在 MusicBrainz 找 release，再逐个去 Cover Art Archive 取封面。
-/// 返回（候选, 缩略图字节）。
+/// iTunes Search 封面兜底：实测 0.1–0.5s 可用，比 MusicBrainz + CAA 稳得多。
+/// 只取专辑图（entity=album），把 100x100 的地址换成 600x600 再下载。
+/// 检索词按「艺人 曲名 → 艺人 → 曲名」逐级放宽：iTunes 的专辑索引里中文曲名常查不到，
+/// 只给「艺人 曲名」会直接返回 0 条。
+pub fn search_covers_itunes(title: &str, artist: &str, limit: usize) -> Vec<(CoverHit, Vec<u8>)> {
+    let limit = limit.max(3);
+    let a = artist.trim();
+    let t = title.trim();
+    let mut terms: Vec<String> = Vec::new();
+    if !a.is_empty() && !t.is_empty() {
+        terms.push(format!("{a} {t}"));
+    }
+    if !a.is_empty() {
+        terms.push(a.to_string());
+    }
+    if !t.is_empty() {
+        terms.push(t.to_string());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut picks: Vec<(String, String)> = Vec::new();
+    for term in terms {
+        if picks.len() >= limit {
+            break;
+        }
+        let url = format!(
+            "https://itunes.apple.com/search?term={}&entity=album&limit={}",
+            net::url_encode(&term),
+            limit
+        );
+        let body = match net::get(&url, UA_TIMEOUT) {
+            Ok(b) => b,
+            Err(_) => continue,
+        };
+        let root = match net::parse(&body) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        for item in root.get("results").map(|v| v.arr()).unwrap_or(&[]).iter() {
+            if picks.len() >= limit {
+                break;
+            }
+            let art = text(item.get("artworkUrl100"));
+            if art.is_empty() {
+                continue;
+            }
+            let big = art.replace("100x100bb", "600x600bb");
+            if !seen.insert(big.clone()) {
+                continue;
+            }
+            let name = text(item.get("collectionName"));
+            picks.push((
+                if name.is_empty() { "iTunes".to_string() } else { name },
+                big,
+            ));
+        }
+    }
+    let mut out: Vec<(CoverHit, Vec<u8>)> = Vec::new();
+    for (label, big) in picks {
+        match net::get(&big, UA_TIMEOUT) {
+            Ok(bytes) if !bytes.is_empty() => out.push((
+                CoverHit {
+                    release: label,
+                    image: big,
+                },
+                bytes,
+            )),
+            _ => continue,
+        }
+    }
+    out
+}
+
+/// 封面候选：iTunes 优先（快且稳），没有结果时再走 MusicBrainz + Cover Art Archive。
 pub fn search_covers(
+    title: &str,
+    artist: &str,
+    limit: usize,
+    use_itunes: bool,
+    use_caa: bool,
+) -> Result<Vec<(CoverHit, Vec<u8>)>, String> {
+    if use_itunes {
+        let hits = search_covers_itunes(title, artist, limit);
+        if !hits.is_empty() {
+            return Ok(hits);
+        }
+    }
+    if !use_caa {
+        return Ok(Vec::new());
+    }
+    search_covers_caa(title, artist, limit)
+}
+
+/// 旧链路：MusicBrainz 找 release，再逐个去 Cover Art Archive 取封面。
+fn search_covers_caa(
     title: &str,
     artist: &str,
     limit: usize,
@@ -155,7 +263,7 @@ pub fn search_covers(
         }
     }
     if out.is_empty() && errors > 0 {
-        return Err("封面服务没有可用的图片".into());
+        return Err("Cover Art Archive 取图失败（archive.org 在当前网络可能不可达）".into());
     }
     Ok(out)
 }

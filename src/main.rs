@@ -1270,6 +1270,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.set_cfg_opacity(cfg_opacity);
     app.set_cfg_theme(cfg_theme);
     app.set_cfg_lrclib(db.setting("net.lrclib").map(|v| v != "0").unwrap_or(true));
+    app.set_cfg_itunes(db.setting("net.itunes").map(|v| v != "0").unwrap_or(true));
     app.set_cfg_coverart(db.setting("net.coverart").map(|v| v != "0").unwrap_or(true));
     app.set_cfg_exp_source(db.setting("net.exp").map(|v| v == "1").unwrap_or(false));
     app.set_cfg_tag_backup(db.setting("tag.backup").map(|v| v != "0").unwrap_or(true));
@@ -1767,8 +1768,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let app2 = app.clone_strong();
         let st = state.clone();
         app.on_tag_cover_online(move || {
-            if !source_on(&st, "net.coverart") {
-                app2.set_tag_status("设置里的 Cover Art Archive 源已关闭".into());
+            if !source_on(&st, "net.itunes") && !source_on(&st, "net.coverart") {
+                app2.set_tag_status("在线封面源都已关闭（设置 → 在线歌词与封面源）".into());
                 return;
             }
             let title = app2.get_tag_field_title().to_string();
@@ -1777,7 +1778,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app2.set_caa_q_artist(artist.clone().into());
             app2.set_caa_items(ModelRc::from(Rc::new(VecModel::<CoverPickItem>::default())));
             app2.set_caa_sel(-1);
-            app2.set_caa_status("正在检索 Cover Art Archive…".into());
+            app2.set_caa_status("正在检索封面（iTunes 优先，其次 Cover Art Archive）…".into());
             app2.set_caa_open(true);
             dlog(&format!("TAG_CAA_OPEN title={title} artist={artist}"));
             spawn_caa_search(&st, title, artist);
@@ -1838,6 +1839,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .into(),
             );
+            dlog(&format!(
+                "TAG_LRC_PICK i={i} title={title} artist={artist} dur={:.1} sync={sync}",
+                duration
+            ));
         });
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -2461,6 +2466,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let s = st.borrow();
                 let cur = match key.as_str() {
                     "lrclib" => s.db.setting("net.lrclib").map(|v| v != "0").unwrap_or(true),
+                    "itunes" => s.db.setting("net.itunes").map(|v| v != "0").unwrap_or(true),
                     "coverart" => s.db.setting("net.coverart").map(|v| v != "0").unwrap_or(true),
                     "exp" => s.db.setting("net.exp").map(|v| v == "1").unwrap_or(false),
                     "tagbackup" => s.db.setting("tag.backup").map(|v| v != "0").unwrap_or(true),
@@ -2469,6 +2475,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let on = !cur;
                 let db_key = match key.as_str() {
                     "lrclib" => "net.lrclib",
+                    "itunes" => "net.itunes",
                     "coverart" => "net.coverart",
                     "exp" => "net.exp",
                     _ => "tag.backup",
@@ -2479,6 +2486,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             match key.as_str() {
                 "lrclib" => app2.set_cfg_lrclib(on),
                 "coverart" => app2.set_cfg_coverart(on),
+                "itunes" => app2.set_cfg_itunes(on),
                 "exp" => app2.set_cfg_exp_source(on),
                 _ => app2.set_cfg_tag_backup(on),
             }
@@ -4567,10 +4575,33 @@ fn spawn_lrc_search(
 
 fn spawn_caa_search(state: &Rc<RefCell<AppState>>, title: String, artist: String) {
     let tx = state.borrow().meta_tx.clone();
+    let (use_itunes, use_caa) = (
+        source_on(state, "net.itunes"),
+        source_on(state, "net.coverart"),
+    );
     std::thread::spawn(move || {
-        let r = online::search_covers(&title, &artist, 12);
+        let r = online::search_covers(&title, &artist, 12, use_itunes, use_caa);
         let _ = tx.send(MetaEvent::Caa(r));
     });
+}
+
+/// 把 WinHTTP / HTTP 的原始错误翻译成一句人话，原始信息仍写诊断日志
+fn human_net_error(e: &str) -> String {
+    if e.contains("12002") {
+        "请求超时：当前网络访问该源过慢或被限速".into()
+    } else if e.contains("12007") {
+        "DNS 解析失败：当前网络无法解析该源域名".into()
+    } else if e.contains("12029") || e.contains("12030") || e.contains("12006") {
+        "无法连接到该源：当前网络无法访问".into()
+    } else if e.contains("12175") {
+        "TLS 握手失败：该源的证书可能被当前网络拦截".into()
+    } else if e.contains("HTTP 503") {
+        "该源暂时不可用（HTTP 503），稍后再试".into()
+    } else if e.contains("HTTP 404") {
+        "该源没有这条记录（HTTP 404）".into()
+    } else {
+        e.to_string()
+    }
 }
 
 fn norm_text(s: &str) -> String {
@@ -4813,11 +4844,18 @@ fn handle_meta(app: &AppWindow, state: &Rc<RefCell<AppState>>, ev: MetaEvent) {
                     .into(),
                 );
                 state.borrow_mut().lrc_hits = hits;
-                dlog(&format!("TAG_LRC_SEARCH ok={n}"));
+                let top: Vec<String> = state
+                    .borrow()
+                    .lrc_hits
+                    .iter()
+                    .take(3)
+                    .map(|h| format!("{}|{}|{:.0}s", h.title, h.artist, h.duration))
+                    .collect();
+                dlog(&format!("TAG_LRC_SEARCH ok={n} top={}", top.join(" ; ")));
             }
             Err(e) => {
                 app.set_lrc_items(ModelRc::from(Rc::new(VecModel::<LrcPickItem>::default())));
-                app.set_lrc_status(e.clone().into());
+                app.set_lrc_status(format!("LRCLIB · {}", human_net_error(&e)).into());
                 dlog(&format!("TAG_LRC_SEARCH fail={e}"));
             }
         },
@@ -4842,11 +4880,18 @@ fn handle_meta(app: &AppWindow, state: &Rc<RefCell<AppState>>, ev: MetaEvent) {
                     .into(),
                 );
                 state.borrow_mut().caa_hits = items;
-                dlog(&format!("TAG_CAA_SEARCH ok={n}"));
+                let top: Vec<String> = state
+                    .borrow()
+                    .caa_hits
+                    .iter()
+                    .take(3)
+                    .map(|(h, _)| h.release.clone())
+                    .collect();
+                dlog(&format!("TAG_CAA_SEARCH ok={n} top={}", top.join(" ; ")));
             }
             Err(e) => {
                 app.set_caa_items(ModelRc::from(Rc::new(VecModel::<CoverPickItem>::default())));
-                app.set_caa_status(e.clone().into());
+                app.set_caa_status(format!("封面 · {}", human_net_error(&e)).into());
                 dlog(&format!("TAG_CAA_SEARCH fail={e}"));
             }
         },
