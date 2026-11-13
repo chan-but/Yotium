@@ -5633,13 +5633,15 @@ fn update_position(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             }
         }
         if active != app.get_lyric_index() {
+            dlog(&format!("LYRIC_LINE {active} pos={pos:.1}"));
             app.set_lyric_index(active);
         }
     }
 }
 
-/// 播放页歌词：用户手动滚动后连续 5 秒没有新滚动就恢复跟随当前行；
-/// 暂停或离开播放页时倒计时冻结，恢复播放后重新计满 5 秒。
+/// 播放页歌词：用户手动滚动后连续 2 秒没有新滚动就解除锁定。
+/// 解锁只是恢复「允许跟随」，不会立即回中——回中发生在下一次换行（Slint 侧补间）。
+/// 暂停或离开播放页时倒计时冻结，恢复播放后重新计满 2 秒。
 fn tick_lyric_follow(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     if !app.get_lyric_free() {
         return;
@@ -5652,7 +5654,7 @@ fn tick_lyric_follow(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     }
     let expired = s
         .lyric_free_at
-        .map(|t| t.elapsed() >= Duration::from_secs(5))
+        .map(|t| t.elapsed() >= Duration::from_secs(2))
         .unwrap_or(true);
     if expired {
         s.lyric_free_at = None;

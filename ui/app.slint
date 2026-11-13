@@ -2538,13 +2538,15 @@ export component AppWindow inherits Window {
     /// 播放页封面模式：0 黑胶旋转，1 大封面静止（选择会落库）
     in-out property <int> cover-mode: 0;
     callback cover-mode-toggled();
-    // 播放页歌词的手动滚动偏移（相对当前行居中位置；0 = 跟随）
-    in-out property <length> lyric-offset: 0px;
-    /// 当前鼠标悬停的歌词行（-1 表示没有），用于绘制悬浮框
-    in-out property <int> lyric-hover: -1;
-    // 是否处于「用户手动滚动」状态（播放中 5 秒无操作后自动解除）
+    // 歌词滚动：auto 跟随当前行的位移（300ms 补间近似弹簧），manual 是用户手动滚动位移
+    in-out property <length> lyric-auto-y: 0px;
+    in-out property <length> lyric-manual-y: 0px;
+    /// 手滚解锁后置真：等下一次换行才滑回锚点（解锁时不立即回中）
+    in-out property <bool> lyric-waiting: false;
+    // 是否处于「用户手动滚动」状态（播放中 2 秒无操作后解除锁定）
     in-out property <bool> lyric-free: false;
-    animate lyric-offset { duration: 220ms; easing: ease-out; }
+    animate lyric-auto-y { duration: 300ms; easing: ease-out; }
+    animate lyric-manual-y { duration: 200ms; easing: ease-out; }
 
     in-out property <string> status-text: "等待扫描";
     in-out property <string> now-title: "未在播放";
@@ -3471,7 +3473,8 @@ export component AppWindow inherits Window {
 
                         Rectangle { height: 6px; background: transparent; }
 
-                        // 歌词主体：可用高度整块撑开，行距 36，点任意行跳转
+                        // 歌词主体：当前行「行顶」对齐视口 25%（sylvakru 展开页锚点），
+                        // 首 25% / 尾 65% 留白，保证首行和末行也能到达锚点。
                         lyric_box := Rectangle {
                             vertical-stretch: 1;
                             // 歌词内容比可视区高，必须允许收缩，否则会把窗口最小高度撑大
@@ -3480,25 +3483,17 @@ export component AppWindow inherits Window {
                             background: transparent;
                             clip: true;
 
-                            property <length> line-h: 36px;
-                            property <length> pad-v: 18px;
-                            property <length> content-h: 36px + 36px * root.lyrics.length;
-                            // 当前行垂直居中，并夹在可滚动范围内（负值向上）
-                            property <length> auto-y:
-                                root.lyric-index < 0 || root.lyrics.length == 0
-                                ? 0px
-                                : Math.max(
-                                    Math.min(0px, self.height - content-h),
-                                    Math.min(0px, self.height / 2 - (36px + root.lyric-index * 36px))
-                                );
-                            // 实际内容位移 = 自动居中 + 用户手动偏移，同样夹在可滚动范围内
-                            property <length> content-y: Math.max(
-                                Math.min(0px, self.height - content-h),
-                                Math.min(0px, auto-y + root.lyric-offset)
+                            // 内容高 = 视口 90%（首 25% + 尾 65%）+ 所有行
+                            property <length> content-h: self.height * 0.9 + 36px * root.lyrics.length;
+                            property <length> min-y: Math.min(0px, self.height - content-h);
+                            // 自动位移 + 手动滚动位移，夹在可滚范围内（负值向上）
+                            property <length> sum-y: Math.max(
+                                min-y,
+                                Math.min(0px, root.lyric-auto-y + root.lyric-manual-y)
                             );
 
                             Rectangle {
-                                y: lyric_box.content-y;
+                                y: lyric_box.sum-y;
                                 width: 100%;
                                 height: lyric_box.content-h;
                                 min-height: 0px;
@@ -3506,7 +3501,8 @@ export component AppWindow inherits Window {
 
                                 for line[i] in root.lyrics : Rectangle {
                                     x: 24px;
-                                    y: 18px + i * 36px;
+                                    // 行顶落在锚点（视口 25%）+ i 行，位移归零时当前行正好贴锚点
+                                    y: lyric_box.height * 0.25 + i * 36px;
                                     width: parent.width - 48px;
                                     height: 36px;
                                     background: transparent;
@@ -3515,43 +3511,38 @@ export component AppWindow inherits Window {
                                         width: 100%;
                                         height: 100%;
                                         text: line.text;
-                                        // 层级：当前行最大最亮，已唱行中等，未唱行最弱
-                                        color: i == root.lyric-index
-                                            ? #fbf7ff
-                                            : (i > root.lyric-index ? #5b5570 : #9a93b6);
-                                        font-size: i == root.lyric-index ? 19px : (i > root.lyric-index ? 13px : 14px);
+                                        // 层级两档：当前行满色且明显更大；已播放/未播放同为弱化一档
+                                        color: i == root.lyric-index ? #fbf7ff : #8f89ab;
+                                        font-size: i == root.lyric-index ? 20px : 14px;
                                         font-weight: i == root.lyric-index ? 600 : 400;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
                                         overflow: elide;
                                         wrap: no-wrap;
                                     }
-                                    line_touch := TouchArea {
-                                        // 悬停时把行号交给外层，由 lyric_box 内的浮层统一绘制（保证盖在歌词之上）
-                                        changed has-hover => {
-                                            if (self.has-hover) {
-                                                root.lyric-hover = i;
-                                            } else if (root.lyric-hover == i) {
-                                                root.lyric-hover = -1;
-                                            }
-                                        }
+                                    TouchArea {
                                         clicked => {
                                             if (line.time >= 0.0) {
-                                                root.lyric-seek(line.time);
+                                                // 点行 = 用户明确选定该行：立即解除手滚锁定并回中，
+                                                // 不等 2 秒窗，也不等下一次换行
+                                                root.lyric-free = false;
+                                                root.lyric-waiting = false;
+                                                root.lyric-manual-y = 0px;
+                                                // +1ms：避免 seek 落点被判到上一行末尾
+                                                root.lyric-seek(line.time + 0.001);
                                             }
                                         }
                                         scroll-event(e) => {
-                                            // 滚轮改的是「相对居中位置」的偏移量，边界夹在歌词可滚范围内
-                                            // delta-y 为正表示向上滚：滚轮向下（delta-y 为负）时偏移减小、
-                                            // 内容向上走，露出后面的歌词，与常见滚动方向一致
-                                            root.lyric-offset = Math.max(
-                                                lyric_box.height - lyric_box.content-h - lyric_box.auto-y,
+                                            // 滚轮：取消「等换行回中」，重新开始 2 秒锁定
+                                            root.lyric-waiting = false;
+                                            root.lyric-manual-y = Math.max(
+                                                lyric_box.min-y - root.lyric-auto-y,
                                                 Math.min(
-                                                    0px - lyric_box.auto-y,
-                                                    root.lyric-offset + e.delta-y
+                                                    0px - root.lyric-auto-y,
+                                                    root.lyric-manual-y + e.delta-y
                                                 )
                                             );
-                                            // 通知后端：播放中 5 秒无操作后自动回到跟随
+                                            // 通知后端：播放中 2 秒无操作后解除锁定（不立即回中）
                                             root.lyric-scrolled();
                                             accept
                                         }
@@ -3564,35 +3555,6 @@ export component AppWindow inherits Window {
                                 font-size: 13px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
-                            }
-
-                            // 歌词行悬浮框：完整文本 + 时间；固定画在歌词之上，点该行即跳转
-                            if root.lyric-hover >= 0 && root.lyric-hover < root.lyrics.length : Rectangle {
-                                x: 24px;
-                                y: Math.max(0px, lyric_box.content-y + 18px + root.lyric-hover * 36px - 34px);
-                                width: lyric_box.width - 48px;
-                                height: 26px;
-                                border-radius: 13px;
-                                background: #23222e;
-                                border-width: 1px;
-                                border-color: #ffffff2e;
-
-                                Text {
-                                    width: 100%;
-                                    height: 100%;
-                                    text: (root.lyrics[root.lyric-hover].time >= 0.0
-                                        ? Math.floor(root.lyrics[root.lyric-hover].time / 60) + ":"
-                                            + (Math.mod(root.lyrics[root.lyric-hover].time, 60) < 10 ? "0" : "")
-                                            + Math.floor(Math.mod(root.lyrics[root.lyric-hover].time, 60)) + "   "
-                                        : "")
-                                        + root.lyrics[root.lyric-hover].text;
-                                    color: #e9e3ff;
-                                    font-size: 11px;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    wrap: no-wrap;
-                                }
                             }
                         }
                     }
@@ -4596,13 +4558,24 @@ export component AppWindow inherits Window {
 
     changed lyric-index => {
         if (self.lyric-index < 0) {
-            self.lyric-offset = 0px;
+            self.lyric-auto-y = 0px;
+            self.lyric-manual-y = 0px;
+            self.lyric-waiting = false;
             self.lyric-free = false;
+        } else if (self.lyric-waiting) {
+            // 解锁后的第一次换行才滑回锚点：auto 与 manual 同时补间，最终落到行顶 25%
+            self.lyric-auto-y = -(self.lyric-index * 36px);
+            self.lyric-manual-y = 0px;
+            self.lyric-waiting = false;
+        } else if (!self.lyric-free) {
+            self.lyric-auto-y = -(self.lyric-index * 36px);
         }
+        // lyric-free 期间只更新高亮，不动位移（手动滚动后不立即回中）
     }
     changed lyric-free => {
-        if (!self.lyric-free) {
-            self.lyric-offset = 0px;
+        // 解锁只恢复「允许跟随」，不立刻回中；等下一次换行由 lyric-index 处理
+        if (!self.lyric-free && self.lyric-index >= 0) {
+            self.lyric-waiting = true;
         }
     }
 
