@@ -2130,6 +2130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let open = !app2.get_queue_open();
             app2.set_queue_open(open);
             if open {
+                app2.set_queue_scroll(0.0);
                 refresh_queue(&app2, &st);
             }
             dlog(&format!("QUEUE_PANEL open={open}"));
@@ -2147,6 +2148,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 play_track(&app2, &st, id, 0.0, true);
                 refresh_queue(&app2, &st);
             }
+        });
+    }
+    {
+        let st = state.clone();
+        let app2 = app.clone_strong();
+        app.on_queue_locate(move || {
+            let (pos, n) = {
+                let s = st.borrow();
+                (s.queue.current_pos(), s.queue.order_ids().len())
+            };
+            if n == 0 || pos >= n {
+                dlog(&format!("QUEUE_LOCATE none pos={pos} n={n}"));
+                flash_status(&app2, "当前没有正在播放的曲目");
+                return;
+            }
+            // 面板高 = 窗口高 - 88 底栏 - 164 面板偏移；列表视口再减 56（头部 46 + 底部 10）；行高 46
+            let scale = app2.window().scale_factor();
+            let win_h = app2.window().size().height as f32 / scale;
+            let viewport = (win_h - 308.0).max(120.0);
+            let content = n as f32 * 46.0;
+            let max = (content - viewport).max(0.0);
+            let y = -(pos as f32 * 46.0 - 140.0).clamp(0.0, max);
+            app2.set_queue_scroll(y);
+            let title = {
+                let s = st.borrow();
+                s.queue
+                    .current()
+                    .and_then(|id| s.db.track(id))
+                    .map(|t| t.title.clone())
+                    .unwrap_or_default()
+            };
+            dlog(&format!(
+                "QUEUE_LOCATE pos={pos} n={n} y={y:.0} max={max:.0}"
+            ));
+            flash_status(&app2, &format!("已定位到队列第 {} 首《{title}》", pos + 1));
         });
     }
     {
@@ -3564,9 +3600,27 @@ fn locate_current(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         flash_status(app, "当前列表里没有正在播放的曲目");
         return;
     };
-    // 行高：曲目 56px、专辑/艺人卡片 76px；留一行余量
+    // 行高：曲目 56px、专辑/艺人卡片 76px（双列）；留一行余量
     let row_h = if route == 1 || route == 2 { 76.0 } else { 56.0 };
-    let y = -(i as f32 * row_h - 80.0).max(0.0);
+    // 夹到列表真实末尾：视口 = 窗口高 - 顶栏 56 - 底栏 88 - 页头（18 + 36 + 8 + 26 + 8）。
+    // 越界会把窗口外的缓冲行顶进视野，看起来就像「停在缓冲区」。
+    let scale = app.window().scale_factor();
+    let win_h = app.window().size().height as f32 / scale;
+    let viewport = (win_h - 56.0 - 88.0 - 96.0).max(120.0);
+    let total = if route == 8 {
+        state.borrow().detail.total
+    } else {
+        app.get_rows_total() as usize
+    };
+    let lanes = if route == 1 || route == 2 {
+        (total + 1) / 2
+    } else {
+        total
+    };
+    let end = (lanes as f32 * row_h + 10.0 - viewport).max(0.0);
+    // 双列卡片：列表下标是项目下标，滚动量要按「行（lane）」算
+    let lane = if route == 1 || route == 2 { i / 2 } else { i };
+    let y = -(lane as f32 * row_h - 80.0).clamp(0.0, end);
     match route {
         0 => app.set_scroll_library(y),
         1 => app.set_scroll_albums(y),
@@ -3575,6 +3629,7 @@ fn locate_current(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         4 => app.set_scroll_favorites(y),
         5 => app.set_scroll_search(y),
         8 => app.set_scroll_detail(y),
+        9 => app.set_scroll_recents(y),
         _ => {}
     }
     dlog(&format!("LOCATE route={route} index={i} track={cur} y={y:.0}"));
@@ -3696,18 +3751,36 @@ fn fetch_rows_by(
     }
 }
 
+/// 窗口项目数：单列 11 行可见 + 两侧各 3 行缓冲；双列卡片更高，可见 6 行
+fn window_len(cols: usize) -> usize {
+    if cols == 2 {
+        (6 + 2 * BUFFER_ROWS) * 2
+    } else {
+        LIST_WIN_ROWS
+    }
+}
+
 /// 窗口下标范围：可见行 + 两侧缓冲（与页面实际高度无关）
+/// 双列时 scroll/cell_h 得到的是「行（lane）」下标，必须换算成项目下标，
+/// 否则卡片窗口会落在实际可见位置的一半处（滚动后一片空白）。
 fn window_range(scroll: f32, total: usize, cell_h: f32, cols: usize) -> (usize, usize, usize) {
     if total == 0 {
         return (0, 0, 0);
     }
-    let first = ((scroll / cell_h).floor() as usize).min(total - 1);
+    let lanes = (total + cols - 1) / cols;
+    let first_lane = ((scroll / cell_h).floor() as usize).min(lanes - 1);
+    let win = window_len(cols);
+    let win_lanes = win / cols;
     // 双列卡片按整行对齐，否则窗口内第一张会落到右列
-    let start = (first.saturating_sub(BUFFER_ROWS) / cols) * cols;
-    let len = LIST_WIN_ROWS.min(total - start);
-    // 可见区间在窗口内的相对下标（11 行，与 LIST_WIN_ROWS 的估算一致）
-    let vis_first = first.saturating_sub(start);
-    let vis_len = (LIST_WIN_ROWS - 2 * BUFFER_ROWS).min(len.saturating_sub(vis_first));
+    let start_lane = first_lane
+        .saturating_sub(BUFFER_ROWS)
+        .min(lanes.saturating_sub(win_lanes));
+    let start = start_lane * cols;
+    let len = win.min(total - start);
+    // 可见区间在窗口内的相对下标
+    let vis_first = first_lane * cols - start;
+    let vis_lanes = (win_lanes - 2 * BUFFER_ROWS).max(1);
+    let vis_len = (vis_lanes * cols).min(len.saturating_sub(vis_first));
     (start, vis_first, vis_len)
 }
 
@@ -3853,7 +3926,7 @@ fn sync_browse(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         return;
     }
     let (start, vis_first, vis_len) = window_range(scroll, total, route_cell_h(route), route_cols(route));
-    let len = LIST_WIN_ROWS.min(total - start);
+    let len = window_len(route_cols(route)).min(total - start);
     if s.list.start == start && s.list.rows.len() == len {
         return;
     }
@@ -4051,7 +4124,7 @@ fn sync_detail(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         return;
     }
     let (start, vis_first, vis_len) = window_range(scroll, total, CELL_H, 1);
-    let len = LIST_WIN_ROWS.min(total - start);
+    let len = window_len(1).min(total - start);
     if s.detail.start == start && s.detail.rows.len() == len {
         return;
     }
@@ -4115,7 +4188,11 @@ fn prepare_route(app: &AppWindow, state: &Rc<RefCell<AppState>>, route: i32) -> 
     let (mode, total, all_ids, cache) = route_meta(state, route)?;
     let scroll = (-page_scroll(app, route)).max(0.0);
     let (start, _, _) = window_range(scroll, total, route_cell_h(route), route_cols(route));
-    let len = if total == 0 { 0 } else { LIST_WIN_ROWS.min(total - start) };
+    let len = if total == 0 {
+        0
+    } else {
+        window_len(route_cols(route)).min(total - start)
+    };
     let rows = if len == 0 {
         Vec::new()
     } else {

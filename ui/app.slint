@@ -167,6 +167,38 @@ component NavPill inherits Rectangle {
     }
 }
 
+// 列表跳转小按钮：到顶 / 到底 / 定位当前播放（图标 + 28×26 命中区）
+component JumpBtn inherits Rectangle {
+    in property <string> icon;
+    callback clicked();
+
+    width: 30px;
+    height: 28px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: jb_touch.has-hover ? #ffffff33 : #ffffff12;
+    background: jb_touch.has-hover ? #ffffff0f : transparent;
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 15px;
+        height: 15px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: jb_touch.has-hover ? #f0f0f5 : #9a9ab0;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: root.icon;
+    }
+
+    jb_touch := TouchArea {
+        clicked => { clicked(); }
+    }
+}
+
 // 排序下拉按钮：菜单由页面内的 SortMenu 叠加层渲染（避免原生浮层的点击偏移）
 component SortPicker inherits Rectangle {
     in property <[string]> labels;
@@ -665,6 +697,9 @@ component RowList inherits Rectangle {
     callback row-remove(int);
     callback row-edit(int);
 
+    /// 内容总高与视口差：外部「一键到底」用真实几何量，窗口化渲染下也能落到最后一行
+    out property <length> max-scroll: Math.max(0px, view.content-height - view.height);
+
     clip: true;
     background: transparent;
 
@@ -681,7 +716,11 @@ component RowList inherits Rectangle {
 
         for row[i] in root.items : Rectangle {
             x: root.mode == 0 ? 0px : Math.mod(i, 2) * (view.card-w + 12px);
-            y: root.mode == 0 ? (4px + (root.start + i) * view.cell-h) : (4px + Math.floor(i / 2) * view.cell-h);
+            // 行/卡片都按绝对下标定位：窗口化渲染时窗口起点随滚动移动，
+            // 若用窗口内相对下标，滚动后卡片会画在内容顶部（一滚就空白）
+            y: 4px + (root.mode == 0
+                ? (root.start + i) * view.cell-h
+                : Math.floor((root.start + i) / 2) * view.cell-h);
             width: root.mode == 0 ? view.width : view.card-w;
             height: root.mode == 0 ? view.cell-h - 4px : 64px;
             border-radius: root.mode == 0 ? 8px : 12px;
@@ -889,6 +928,8 @@ component BrowsePage inherits Rectangle {
     in-out property <string> search-text: "";
     callback search-edited(string);
     callback search-submit(string);
+    /// 定位到当前播放项（由根节点按页面类型落到正确对象）
+    callback locate-clicked();
 
     opacity: active ? 1.0 : 0.0;
     visible: active;
@@ -932,6 +973,22 @@ component BrowsePage inherits Rectangle {
                 }
             }
             Rectangle { horizontal-stretch: 1; background: transparent; }
+            // 列表跳转三键：到顶 / 到底 / 定位当前播放
+            HorizontalLayout {
+                spacing: 4px;
+                JumpBtn {
+                    icon: "M4 4h16M12 20V9M6 15l6-6 6 6";
+                    clicked => { root.scroll-y = 0px; }
+                }
+                JumpBtn {
+                    icon: "M4 20h16M12 4v11M6 9l6 6 6-6";
+                    clicked => { root.scroll-y = -row_list.max-scroll; }
+                }
+                JumpBtn {
+                    icon: "M12 3v3M12 18v3M3 12h3M18 12h3M12 15a3 3 0 100-6 3 3 0 000 6";
+                    clicked => { root.locate-clicked(); }
+                }
+            }
             if root.show-search : Rectangle {
                 width: 220px;
                 height: 28px;
@@ -1013,7 +1070,7 @@ component BrowsePage inherits Rectangle {
             vertical-stretch: 1;
             background: transparent;
 
-            RowList {
+            row_list := RowList {
                 width: parent.width;
                 height: parent.height;
                 items: root.items;
@@ -2522,8 +2579,11 @@ export component AppWindow inherits Window {
     /// 播放队列浮层
     in-out property <bool> queue-open: false;
     in-out property <[QueueItem]> queue-items: [];
+    /// 队列浮层的滚动位置（负值向下），「定位当前」由 Rust 算好写入
+    in-out property <length> queue-scroll: 0px;
     callback queue-toggle();
     callback queue-play(int);
+    callback queue-locate();
     in-out property <bool> is-playing: false;
     in-out property <float> position: 0.0;
     in-out property <float> volume: 0.85;
@@ -2931,6 +2991,7 @@ export component AppWindow inherits Window {
             start: root.rows-start;
             total: root.route == 0 ? root.rows-total : 0;
             scroll-y <=> root.scroll-library;
+            locate-clicked => { root.locate-requested(); }
             row-clicked(i) => { root.row-clicked(i); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
@@ -2961,6 +3022,7 @@ export component AppWindow inherits Window {
             start: root.rows-start;
             total: root.route == 1 ? root.rows-total : 0;
             scroll-y <=> root.scroll-albums;
+            locate-clicked => { root.locate-requested(); }
             row-clicked(i) => { root.row-clicked(i); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
@@ -2981,6 +3043,7 @@ export component AppWindow inherits Window {
             start: root.rows-start;
             total: root.route == 2 ? root.rows-total : 0;
             scroll-y <=> root.scroll-artists;
+            locate-clicked => { root.locate-requested(); }
             row-clicked(i) => { root.row-clicked(i); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
@@ -3002,6 +3065,7 @@ export component AppWindow inherits Window {
             start: root.rows-start;
             total: root.route == 3 ? root.rows-total : 0;
             scroll-y <=> root.scroll-playlists;
+            locate-clicked => { root.locate-requested(); }
             row-clicked(i) => { root.row-clicked(i); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
@@ -3024,6 +3088,7 @@ export component AppWindow inherits Window {
             start: root.rows-start;
             total: root.route == 4 ? root.rows-total : 0;
             scroll-y <=> root.scroll-favorites;
+            locate-clicked => { root.locate-requested(); }
             row-clicked(i) => { root.row-clicked(i); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
@@ -3047,6 +3112,7 @@ export component AppWindow inherits Window {
             start: root.rows-start;
             total: root.route == 9 ? root.rows-total : 0;
             scroll-y <=> root.scroll-recents;
+            locate-clicked => { root.locate-requested(); }
             row-clicked(i) => { root.row-clicked(i); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
@@ -4455,6 +4521,13 @@ export component AppWindow inherits Window {
                 horizontal-alignment: end;
                 vertical-alignment: center;
             }
+            // 定位到当前播放行（队列较长时不用手动翻）
+            Capsule {
+                x: parent.width - 96px - self.width - 6px;
+                y: 8px;
+                label: "定位当前";
+                clicked => { root.queue-locate(); }
+            }
             q_close := TouchArea {
                 x: parent.width - 96px;
                 y: 6px;
@@ -4470,6 +4543,7 @@ export component AppWindow inherits Window {
                 height: parent.height - 56px;
                 viewport-height: root.queue-items.length * 46px;
                 viewport-width: self.width;
+                content-y <=> root.queue-scroll;
 
                 for it[i] in root.queue-items : Rectangle {
                     x: 0;
