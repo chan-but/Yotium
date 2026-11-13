@@ -61,7 +61,8 @@ fn route_cols(route: i32) -> usize {
 const LIST_WIN_ROWS: usize = 11 + 2 * BUFFER_ROWS;
 /// 搜索结果最多取这么多条（滚动条与播放队列都基于它）
 const SEARCH_LIMIT: usize = 500;
-/// 黑胶转速（度/秒）：18°/s ≈ 20 秒一圈，比 33⅓ rpm 的 200°/s 明显更慢，但一眼能看出在转
+/// 黑胶转速（度/秒）：18°/s ≈ 20 秒一圈。唱片图标尺寸小，按 33⅓ rpm 的 200°/s 转太快，人眼看着不对，
+/// 因此保留慢速视觉档（不按物理真实值）
 const VINYL_DEG_PER_SEC: f32 = 18.0;
 
 /// 列表里一行指向的对象
@@ -1451,6 +1452,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let app2 = app.clone_strong();
         let st = state.clone();
         app.on_open_now(move || {
+            nav_to(&app2, &st, 6);
+        });
+        // 底栏歌曲信息点击：记下当前所在页作为来源，再进播放页；再点一次走 now-back 原路返回
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_open_now_from(move |from| {
+            {
+                let mut s = st.borrow_mut();
+                s.now_origin = from;
+            }
+            app2.set_now_origin(from);
+            dlog(&format!("UI_NOW_OPEN from={from}"));
             nav_to(&app2, &st, 6);
         });
         let app2 = app.clone_strong();
@@ -5762,6 +5775,7 @@ fn play_row_with(
     app.set_now_artist(row.artist.clone().into());
     app.set_now_album(row.album.clone().into());
     app.set_duration_text(fmt_time(row.duration).into());
+    app.set_duration_secs(row.duration as f32);
     app.set_position(start as f32);
     app.set_position_text(fmt_time(start).into());
     app.set_lyric_index(-1);
