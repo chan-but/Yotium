@@ -52,6 +52,8 @@ pub struct HeatCell {
     pub label: String,
     pub ms: i64,
     pub plays: i64,
+    /// 星期几：0 周日 … 6 周六
+    pub wd: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -938,8 +940,8 @@ impl Db {
         .unwrap_or(0)
     }
 
-    /// 统计口径：累计收听 >= 曲目时长 90% 的曲目数，以及这些曲目的累计收听毫秒
-    pub fn completed_90(&self) -> (i64, i64) {
+    /// 统计口径：累计收听 >= 曲目时长 `ratio`（如 0.9）的曲目数，以及这些曲目的累计收听毫秒
+    pub fn completed_at(&self, ratio: f64) -> (i64, i64) {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
             "SELECT COUNT(*), COALESCE(SUM(g), 0) FROM (
@@ -947,9 +949,9 @@ impl Db {
                 FROM play_history h JOIN tracks t ON t.id = h.track_id
                 WHERE t.duration > 0
                 GROUP BY h.track_id, t.duration
-                HAVING SUM(CASE WHEN h.ms_played >= 1000 THEN h.ms_played ELSE 0 END) >= 0.9 * t.duration * 1000
+                HAVING SUM(CASE WHEN h.ms_played >= 1000 THEN h.ms_played ELSE 0 END) >= ?1 * t.duration * 1000
              )",
-            [],
+            params![ratio],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap_or((0, 0))
@@ -1043,7 +1045,8 @@ impl Db {
                        BETWEEN ?1 AND date(?1, '+' || (?2 - 1) || ' days')
                  GROUP BY day
              )
-             SELECT d.day, COALESCE(a.ms, 0), COALESCE(a.plays, 0)
+             SELECT d.day, COALESCE(a.ms, 0), COALESCE(a.plays, 0),
+                    CAST(strftime('%w', d.day) AS INTEGER)
              FROM days d LEFT JOIN agg a ON a.day = d.day
              ORDER BY d.day",
         ) {
@@ -1055,6 +1058,7 @@ impl Db {
                 label: r.get(0)?,
                 ms: r.get(1)?,
                 plays: r.get(2)?,
+                wd: r.get(3)?,
             })
         })
         .map(|it| it.filter_map(|r| r.ok()).collect())

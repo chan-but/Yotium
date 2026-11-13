@@ -109,11 +109,10 @@ component Capsule inherits Rectangle {
     }
 }
 
-// 左侧竖向导航胶囊：大号长方形圆角，名称在左上、数量在右上、说明文字居中
+// 左侧竖向导航胶囊：大号长方形圆角，名称在左上、数量与量词写在中间说明行
 component NavPill inherits Rectangle {
     in property <string> title;
     in property <string> desc;
-    in property <string> count;
     in property <bool> active: false;
     callback clicked();
 
@@ -128,7 +127,7 @@ component NavPill inherits Rectangle {
     Text {
         x: 14px;
         y: 7px;
-        width: parent.width - 80px;
+        width: parent.width - 28px;
         height: 18px;
         text: title;
         color: active ? #e6e0ff : #dcdce6;
@@ -137,21 +136,7 @@ component NavPill inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
     }
-    // 数量：右侧
-    Text {
-        x: parent.width - 58px;
-        y: 7px;
-        width: 44px;
-        height: 18px;
-        text: count;
-        color: active ? #cec4ff : #8a8aa2;
-        font-size: 13px;
-        font-weight: 600;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    // 说明文字：胶囊内居中
+    // 数量与量词：胶囊内居中
     Text {
         x: 14px;
         y: 27px;
@@ -1152,6 +1137,10 @@ component StatsPage inherits Rectangle {
     in property <[HeatTick]> heat-ticks;
     in property <int> heat-rows: 7;
     in property <int> heat-cols: 53;
+    /// 月视图日历排布的起始空格数
+    in property <int> heat-pad: 0;
+    /// 「听完 N%」的 N
+    in property <int> stat-pct: 90;
     /// 0 周 / 1 月 / 2 年
     in property <int> heat-gran: 0;
     in property <string> heat-summary: "";
@@ -1173,8 +1162,10 @@ component StatsPage inherits Rectangle {
     opacity: active ? 1.0 : 0.0;
     visible: active;
 
-    // 周：1 行 × 7 列；月：1 行 × 当月天数；年：7 行 × 53 列。格子尺寸由容器实测尺寸算出，保证不越界
-    property <length> heat-gap: root.heat-gran == 2 ? 2px : (root.heat-gran == 1 ? 6px : 10px);
+    // 周：1 行 × 7 列；月：7 列日历排布（按星期对齐，行数随当月天数 5/6 行）；
+    // 年：7 行 × 53 列。格子尺寸由容器实测尺寸算出，保证不越界
+    property <bool> heat-cal: root.heat-gran == 1;
+    property <length> heat-gap: root.heat-gran == 2 ? 1px : (root.heat-gran == 1 ? 8px : 10px);
     property <length> heat-fit-w: root.heat-cols > 0
         ? (matrix-box.width - root.heat-gap * (root.heat-cols - 1)) / root.heat-cols
         : 2px;
@@ -1182,21 +1173,26 @@ component StatsPage inherits Rectangle {
         ? (matrix-box.height - root.heat-gap * (root.heat-rows - 1)) / root.heat-rows
         : 2px;
     property <length> heat-cell-raw: root.heat-fit-w < root.heat-fit-h ? root.heat-fit-w : root.heat-fit-h;
-    property <length> heat-cell-max: root.heat-gran == 0 ? 56px : 40px;
+    property <length> heat-cell-max: root.heat-gran == 2 ? 999px : (root.heat-gran == 1 ? 64px : 56px);
     property <length> heat-cell-px: root.heat-cell-raw > root.heat-cell-max ? root.heat-cell-max : (root.heat-cell-raw < 2px ? 2px : root.heat-cell-raw);
-    property <length> heat-cells-w: root.heat-cols * (root.heat-cell-px + root.heat-gap) - root.heat-gap;
-    property <length> heat-cells-h: root.heat-rows * (root.heat-cell-px + root.heat-gap) - root.heat-gap;
+    property <length> heat-step: root.heat-cell-px + root.heat-gap;
+    property <length> heat-cells-w: root.heat-cols * root.heat-step - root.heat-gap;
+    property <length> heat-cells-h: root.heat-rows * root.heat-step - root.heat-gap;
     property <string> heat-tip: root.heat-hover >= 0 && root.heat-hover < root.heat-cells.length
         ? root.heat-cells[root.heat-hover].label
         : root.heat-summary;
 
-    HorizontalLayout {
-        padding: 20px;
-        spacing: 12px;
+    /// 统计页整页纵向滚动：热力图要占满整宽才能把格子放大
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-width: self.width;
+        content-height: stats_col.preferred-height + 40px;
 
-        // ---- 左列：概览 + 时间格子 ----
-        VerticalLayout {
-            horizontal-stretch: 5;
+        stats_col := VerticalLayout {
+            x: 20px;
+            y: 20px;
+            width: parent.width - 40px;
             spacing: 12px;
 
             // 概览：四个数字块
@@ -1262,7 +1258,7 @@ component StatsPage inherits Rectangle {
                 }
             }
 
-            // 「听完 90%」卡片：曲目数 / 占全库比例 / 这些曲目的累计收听时长
+            // 「听完 N%」卡片：曲目数 / 占全库比例 / 这些曲目的累计收听时长
             Rectangle {
                 height: 66px;
                 border-radius: 16px;
@@ -1275,7 +1271,7 @@ component StatsPage inherits Rectangle {
                     y: 13px;
                     width: 180px;
                     height: 18px;
-                    text: "听完 90% 的曲目";
+                    text: "听完 " + root.stat-pct + "% 的曲目";
                     color: #b9b0e8;
                     font-size: 13px;
                     font-weight: 600;
@@ -1319,7 +1315,7 @@ component StatsPage inherits Rectangle {
 
             // 时间格子
             Rectangle {
-                vertical-stretch: 1;
+                height: 470px;
                 border-radius: 16px;
                 background: #12121a;
                 border-width: 1px;
@@ -1331,7 +1327,7 @@ component StatsPage inherits Rectangle {
 
                     HorizontalLayout {
                         height: 28px;
-                        spacing: 8px;
+                        spacing: 10px;
                         Text {
                             text: "收听热力";
                             color: #f0f0f5;
@@ -1339,7 +1335,18 @@ component StatsPage inherits Rectangle {
                             font-weight: 600;
                             vertical-alignment: center;
                         }
-                        Rectangle { horizontal-stretch: 1; }
+                        // 明细放在标题行：悬停时显示「日期 + 星期 + 时长 + 次数」，平时是总览
+                        Text {
+                            text: root.heat-tip;
+                            horizontal-stretch: 1;
+                            color: root.heat-hover >= 0 ? #d8d0ff : #6a6a80;
+                            font-size: 12px;
+                            font-weight: root.heat-hover >= 0 ? 600 : 400;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            wrap: no-wrap;
+                        }
                         Capsule {
                             label: "周";
                             label-size: 12px;
@@ -1399,7 +1406,7 @@ component StatsPage inherits Rectangle {
                         }
                     }
 
-                    // 横轴刻度：与矩阵左右对齐
+                    // 横轴刻度：周=日期，月=星期表头，年=月份分界
                     Rectangle {
                         height: 14px;
                         background: transparent;
@@ -1408,12 +1415,12 @@ component StatsPage inherits Rectangle {
                             width: root.heat-cells-w;
                             height: parent.height;
                             for t in root.heat-ticks : Text {
-                                x: t.col * (root.heat-cell-px + root.heat-gap);
-                                width: root.heat-gran == 0 ? root.heat-cell-px : 44px;
+                                x: t.col * root.heat-step;
+                                width: root.heat-gran == 2 ? 44px : root.heat-cell-px;
                                 text: t.label;
                                 color: #5a5a70;
                                 font-size: 10px;
-                                horizontal-alignment: root.heat-gran == 0 ? center : left;
+                                horizontal-alignment: root.heat-gran == 2 ? left : center;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
@@ -1435,11 +1442,15 @@ component StatsPage inherits Rectangle {
                             clip: false;
 
                             for cell[i] in root.heat-cells : Rectangle {
-                                x: Math.floor(i / root.heat-rows) * (root.heat-cell-px + root.heat-gap);
-                                y: Math.mod(i, root.heat-rows) * (root.heat-cell-px + root.heat-gap);
+                                x: root.heat-cal
+                                    ? Math.mod(i + root.heat-pad, 7) * root.heat-step
+                                    : Math.floor(i / root.heat-rows) * root.heat-step;
+                                y: root.heat-cal
+                                    ? Math.floor((i + root.heat-pad) / 7) * root.heat-step
+                                    : Math.mod(i, root.heat-rows) * root.heat-step;
                                 width: root.heat-cell-px;
                                 height: root.heat-cell-px;
-                                border-radius: root.heat-gran == 2 ? 2px : (root.heat-gran == 1 ? 4px : 9px);
+                                border-radius: root.heat-gran == 2 ? 2px : (root.heat-gran == 1 ? 8px : 10px);
                                 background: cell.level <= 0 ? #ffffff0a
                                     : cell.level == 1 ? #3a3160
                                     : cell.level == 2 ? #5a4aa6
@@ -1454,54 +1465,25 @@ component StatsPage inherits Rectangle {
                                 height: parent.height;
                                 mouse-cursor: pointer;
 
+                                // 命中格：月视图按日历行主序反算，其余按列主序
+                                property <int> hit: root.heat-cal
+                                    ? Math.floor(self.mouse-x / root.heat-step)
+                                        + Math.floor(self.mouse-y / root.heat-step) * 7 - root.heat-pad
+                                    : Math.floor(self.mouse-x / root.heat-step) * root.heat-rows
+                                        + Math.floor(self.mouse-y / root.heat-step);
+
                                 changed has-hover => {
-                                    if (!self.has-hover) { root.heat-hover = -1; }
+                                    root.heat-hover = self.has-hover && self.hit >= 0 && self.hit < root.heat-cells.length
+                                        ? self.hit : -1;
                                 }
                                 changed mouse-x => {
-                                    if (self.has-hover) {
-                                        root.heat-hover = Math.min(
-                                            root.heat-cells.length - 1,
-                                            Math.max(0, Math.floor(self.mouse-x / (root.heat-cell-px + root.heat-gap)) * root.heat-rows
-                                                + Math.floor(self.mouse-y / (root.heat-cell-px + root.heat-gap))));
-                                    }
+                                    root.heat-hover = self.has-hover && self.hit >= 0 && self.hit < root.heat-cells.length
+                                        ? self.hit : -1;
                                 }
                                 changed mouse-y => {
-                                    if (self.has-hover) {
-                                        root.heat-hover = Math.min(
-                                            root.heat-cells.length - 1,
-                                            Math.max(0, Math.floor(self.mouse-x / (root.heat-cell-px + root.heat-gap)) * root.heat-rows
-                                                + Math.floor(self.mouse-y / (root.heat-cell-px + root.heat-gap))));
-                                    }
+                                    root.heat-hover = self.has-hover && self.hit >= 0 && self.hit < root.heat-cells.length
+                                        ? self.hit : -1;
                                 }
-                            }
-                        }
-                    }
-
-                    // 明细：悬停时显示该格数值，未悬停时给出总览
-                    Rectangle {
-                        height: 60px;
-                        border-radius: 12px;
-                        background: #ffffff08;
-                        border-width: 1px;
-                        border-color: #ffffff10;
-
-                        VerticalLayout {
-                            padding: 10px;
-                            padding-left: 14px;
-                            padding-right: 14px;
-                            spacing: 3px;
-                            Text {
-                                text: root.heat-tip;
-                                color: root.heat-hover >= 0 ? #d8d0ff : #9a9ab0;
-                                font-size: 14px;
-                                font-weight: root.heat-hover >= 0 ? 600 : 400;
-                                overflow: elide;
-                                wrap: no-wrap;
-                            }
-                            Text {
-                                text: root.heat-hover >= 0 ? "悬停格子的时长与次数" : "悬停任一格查看该时段的明细";
-                                color: #5a5a70;
-                                font-size: 12px;
                             }
                         }
                     }
@@ -1522,12 +1504,11 @@ component StatsPage inherits Rectangle {
                     }
                 }
             }
-        }
 
-        // ---- 右列：Top 10 ----
-        Rectangle {
-            horizontal-stretch: 4;
-            border-radius: 16px;
+            // Top 10
+            Rectangle {
+                height: 464px;
+                border-radius: 16px;
             background: #12121a;
             border-width: 1px;
             border-color: #ffffff12;
@@ -1646,6 +1627,7 @@ component StatsPage inherits Rectangle {
                     }
                 }
             }
+        }
         }
     }
 }
@@ -2674,14 +2656,14 @@ export component AppWindow inherits Window {
     callback route-changed(int);
     property <[string]> route-titles: ["曲库", "专辑", "艺人", "歌单", "收藏", "搜索", "正在播放", "设置", "详情", "最近播放", "音乐统计"];
 
-    // ---------- 左侧竖向导航的计数（数量只在胶囊右侧显示） ----------
+    // ---------- 左侧竖向导航的计数（数量与量词写在胶囊中间说明行） ----------
     in-out property <int> nav-lib: 0;
     in-out property <int> nav-album: 0;
     in-out property <int> nav-artist: 0;
     in-out property <int> nav-playlist: 0;
     in-out property <int> nav-fav: 0;
     in-out property <int> nav-recents: 0;
-    /// 统计口径：累计收听达到曲目时长 90% 的曲目数
+    /// 统计口径：累计收听达到曲目时长 N% 的曲目数（N 由设置决定）
     in-out property <int> nav-stat: 0;
     in-out property <string> nav-stat-time: "0 秒";
     in-out property <string> search-query: "";
@@ -2691,7 +2673,9 @@ export component AppWindow inherits Window {
     in-out property <int> stat-plays: 0;
     in-out property <string> stat-avg: "0 分钟";
     in-out property <string> stat-completed: "";
-    /// 「听完 90%」口径
+    /// 「听完 N%」的 N（80/85/90/95/100，由设置决定）
+    in-out property <int> stat-pct: 90;
+    /// 「听完 N%」口径
     in-out property <int> stat-p90-count: 0;
     in-out property <string> stat-p90-ratio: "0%";
     in-out property <string> stat-p90-time: "0 秒";
@@ -2701,6 +2685,8 @@ export component AppWindow inherits Window {
     in-out property <int> heat-gran: 0;
     in-out property <int> heat-rows: 7;
     in-out property <int> heat-cols: 53;
+    /// 月视图日历排布的起始空格数（让 1 日落在正确的星期列上）
+    in-out property <int> heat-pad: 0;
     in-out property <string> heat-summary: "";
     in-out property <string> heat-period: "";
     in-out property <string> heat-legend: "";
@@ -2746,6 +2732,8 @@ export component AppWindow inherits Window {
     in-out property <float> cfg-opacity: 1.0;
     /// 0 暗紫（默认）1 纯黑
     in-out property <int> cfg-theme: 0;
+    /// 计入「听完」的收听进度百分比：80 / 85 / 90 / 95 / 100
+    in-out property <int> cfg-stat-pct: 90;
     in-out property <[string]> lib-roots;
     in-out property <string> about-text: "";
     in-out property <string> hotkey-text: "Ctrl+Alt+Space 播放/暂停 · Ctrl+Alt+←/→ 上/下一首 · Ctrl+Alt+Y 显示窗口";
@@ -2756,6 +2744,7 @@ export component AppWindow inherits Window {
     callback settings-theme(int);
     callback settings-opacity(float);
     callback settings-close-mode(bool);
+    callback settings-stat-pct(int);
 
     callback scan-requested();
     callback row-clicked(int);
@@ -2906,32 +2895,27 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             padding-left: 20px;
             padding-right: 12px;
+            // 顶栏高 56px：上下各留 14px，让内容行在栏内垂直居中
+            padding-top: 14px;
+            padding-bottom: 14px;
             spacing: 8px;
 
-            // 品牌：24 徽标 + 字标
-            HorizontalLayout {
+            // 品牌：官方字标（原图 1:1 且上下留白很大，放大后裁出中间的字标带，
+            // 再用圆角裁切；字标本体已包含 Yotium 文字，不再重复写字标文本）
+            Rectangle {
                 width: 106px;
-                spacing: 8px;
-                alignment: start;
-                Rectangle {
-                    width: 24px;
-                    height: 24px;
-                    border-radius: 8px;
-                    background: @linear-gradient(135deg, #9a8cff 0%, #5b4bd6 100%);
-                    HorizontalLayout {
-                        width: 100%;
-                        height: 100%;
-                        alignment: center;
-                        IMusic { icon-size: 13px; tint: #0b0b10; weight: 2.2px; }
-                    }
-                }
-                Text {
-                    text: "YOTIUM";
-                    color: #f0f0f5;
-                    font-size: 12px;
-                    font-weight: 700;
-                    letter-spacing: 2px;
-                    vertical-alignment: center;
+                height: 24px;
+                border-radius: 7px;
+                background: #000000;
+                clip: true;
+
+                Image {
+                    x: 0;
+                    y: -36px;
+                    width: 106px;
+                    height: 106px;
+                    source: @image-url("../assets/logo_mark.png");
+                    image-fit: fill;
                 }
             }
             Rectangle { width: 4px; background: transparent; }
@@ -2994,57 +2978,49 @@ export component AppWindow inherits Window {
 
             NavPill {
                 title: "曲库";
-                desc: "全部歌曲";
-                count: root.nav-lib + "";
+                desc: "共 " + root.nav-lib + " 首";
                 active: root.route == 0;
                 clicked => { root.route-changed(0); }
             }
             NavPill {
                 title: "专辑";
-                desc: "按专辑浏览";
-                count: root.nav-album + "";
+                desc: "共 " + root.nav-album + " 张";
                 active: root.route == 1;
                 clicked => { root.route-changed(1); }
             }
             NavPill {
                 title: "艺人";
-                desc: "按艺人浏览";
-                count: root.nav-artist + "";
+                desc: "共 " + root.nav-artist + " 位";
                 active: root.route == 2;
                 clicked => { root.route-changed(2); }
             }
             NavPill {
                 title: "歌单";
-                desc: "自定义歌单";
-                count: root.nav-playlist + "";
+                desc: "共 " + root.nav-playlist + " 个";
                 active: root.route == 3;
                 clicked => { root.route-changed(3); }
             }
             NavPill {
                 title: "收藏";
-                desc: "我喜欢的歌";
-                count: root.nav-fav + "";
+                desc: "共 " + root.nav-fav + " 首";
                 active: root.route == 4;
                 clicked => { root.route-changed(4); }
             }
             NavPill {
                 title: "最近";
-                desc: "最近播放";
-                count: root.nav-recents + "";
+                desc: "共 " + root.nav-recents + " 首";
                 active: root.route == 9;
                 clicked => { root.route-changed(9); }
             }
             NavPill {
                 title: "统计";
-                desc: "90% 曲目 " + root.nav-stat-time;
-                count: root.nav-stat + "";
+                desc: "已播放 " + root.nav-stat + " 首共 " + root.nav-stat-time;
                 active: root.route == 10;
                 clicked => { root.route-changed(10); }
             }
             NavPill {
                 title: "设置";
                 desc: "目录与在线源";
-                count: "";
                 active: root.route == 7;
                 clicked => { root.route-changed(7); }
             }
@@ -3900,6 +3876,41 @@ export component AppWindow inherits Window {
                         }
                     }
 
+                    // ---- 统计口径 ----
+                    Rectangle {
+                        height: 86px;
+                        border-radius: 12px;
+                        background: #12121a;
+                        border-width: 1px;
+                        border-color: #ffffff12;
+
+                        VerticalLayout {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                height: 26px;
+                                spacing: 8px;
+                                Text { text: "计入统计的收听进度"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Capsule { label: "80%"; active: root.cfg-stat-pct == 80; clicked => { root.settings-stat-pct(80); } }
+                                Capsule { label: "85%"; active: root.cfg-stat-pct == 85; clicked => { root.settings-stat-pct(85); } }
+                                Capsule { label: "90%"; active: root.cfg-stat-pct == 90; clicked => { root.settings-stat-pct(90); } }
+                                Capsule { label: "95%"; active: root.cfg-stat-pct == 95; clicked => { root.settings-stat-pct(95); } }
+                                Capsule { label: "100%"; active: root.cfg-stat-pct == 100; clicked => { root.settings-stat-pct(100); } }
+                            }
+                            Text {
+                                text: "累计收听达到曲目时长的该比例，才计入「听完」与左侧「已播放」";
+                                color: #6a6a80;
+                                font-size: 11px;
+                                overflow: elide;
+                                wrap: no-wrap;
+                            }
+                        }
+                    }
+
                     // ---- 窗口与托盘 ----
                     Rectangle {
                         height: 86px;
@@ -4180,12 +4191,14 @@ export component AppWindow inherits Window {
             p90-count: root.stat-p90-count;
             p90-ratio: root.stat-p90-ratio;
             p90-time: root.stat-p90-time;
+            stat-pct: root.stat-pct;
             tops: root.stat-tops;
             heat-cells: root.heat-cells;
             heat-ticks: root.heat-ticks;
             heat-gran: root.heat-gran;
             heat-rows: root.heat-rows;
             heat-cols: root.heat-cols;
+            heat-pad: root.heat-pad;
             heat-summary: root.heat-summary;
             heat-period: root.heat-period;
             heat-legend: root.heat-legend;

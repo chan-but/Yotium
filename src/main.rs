@@ -699,6 +699,8 @@ struct AppState {
     /// 已收藏的曲目 id（行上的 ♥ 状态与播放条共用）
     fav: std::collections::HashSet<i64>,
     search_q: String,
+    /// 统计口径：累计收听达到曲目时长的百分比（80/85/90/95/100）
+    stats_pct: i32,
     /// 详情页来自哪个路由（返回用）
     detail_origin: i32,
     /// 详情页大封面（原图）的哈希，异步到位后填图
@@ -1125,6 +1127,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .setting("ui.theme")
         .and_then(|v| v.parse::<i32>().ok())
         .unwrap_or(0);
+    // 统计口径：计入「听完」的收听进度百分比
+    let stats_pct = db
+        .setting("stat.pct")
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(90)
+        .clamp(80, 100);
     app.set_shuffle_on(q.shuffle);
     app.set_repeat_mode(q.repeat.code());
     // 黑胶角度：接着上次停下的角度继续，避免归零与首帧跳动
@@ -1206,6 +1214,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cover_backlog: std::collections::VecDeque::new(),
         fav: db.favorite_set(),
         search_q: String::new(),
+        stats_pct,
         detail_origin: 0,
         detail_cover: None,
         scroll_test_until: None,
@@ -1276,6 +1285,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.set_cfg_close_tray(cfg_close_tray);
     app.set_cfg_opacity(cfg_opacity);
     app.set_cfg_theme(cfg_theme);
+    app.set_cfg_stat_pct(stats_pct);
     app.set_cfg_lrclib(db.setting("net.lrclib").map(|v| v != "0").unwrap_or(true));
     app.set_cfg_itunes(db.setting("net.itunes").map(|v| v != "0").unwrap_or(true));
     app.set_cfg_coverart(db.setting("net.coverart").map(|v| v != "0").unwrap_or(true));
@@ -2618,6 +2628,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         let app2 = app.clone_strong();
         let st = state.clone();
+        app.on_settings_stat_pct(move |pct| {
+            // 统计口径：只在这些档位里取值，默认 90%
+            let pct = match pct {
+                80 | 85 | 90 | 95 | 100 => pct,
+                _ => 90,
+            };
+            {
+                let mut s = st.borrow_mut();
+                s.db.set_setting("stat.pct", &pct.to_string());
+                s.stats_pct = pct;
+            }
+            app2.set_cfg_stat_pct(pct);
+            // 立即生效：两张「听完 N%」卡片与左侧「已播放 N 首」
+            sync_stats(&app2, &st);
+            sync_nav(&app2, &st);
+            dlog(&format!("SETTING stat.pct={pct}"));
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
         app.on_settings_opacity(move |v| {
             let v = v.clamp(0.4, 1.0);
             st.borrow().db.set_setting("ui.opacity", &format!("{v:.2}"));
@@ -3283,11 +3312,11 @@ fn refresh_total(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
 }
 
 /// 左侧竖向导航胶囊的计数：曲库/专辑/艺人/歌单/收藏/最近取条目总数，
-/// 统计取「累计收听达到曲目时长 90%」的曲目数与这些曲目的累计时长
+/// 统计取「累计收听达到曲目时长 N%」的曲目数与这些曲目的累计时长（N 由设置决定）
 fn sync_nav(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let (lib, albums, artists, playlists, favs, recents, stat, stat_ms) = {
         let s = state.borrow();
-        let (c90, ms) = s.db.completed_90();
+        let (c90, ms) = s.db.completed_at(s.stats_pct as f64 / 100.0);
         (
             s.db.track_count(),
             s.db.album_count(),
@@ -4038,8 +4067,21 @@ fn week_label(cells: &[db::HeatCell]) -> String {
     }
 }
 
-/// 横轴刻度：周一天一个日期，月每 5 天一个日号，年按月分界
-fn heat_ticks(cells: &[db::HeatCell], gran: i32, rows: i32) -> Vec<HeatTick> {
+/// 星期几的中文短名：0 周日 … 6 周六
+fn wd_short(wd: i64) -> &'static str {
+    match wd {
+        0 => "周日",
+        1 => "周一",
+        2 => "周二",
+        3 => "周三",
+        4 => "周四",
+        5 => "周五",
+        _ => "周六",
+    }
+}
+
+/// 横轴刻度：周一天一个日期，月七个星期表头，年按月分界
+fn heat_ticks(cells: &[db::HeatCell], gran: i32, rows: i32, week_start: i32) -> Vec<HeatTick> {
     let rows = rows.max(1) as usize;
     let mut out: Vec<HeatTick> = Vec::new();
     if gran == 0 {
@@ -4055,15 +4097,10 @@ fn heat_ticks(cells: &[db::HeatCell], gran: i32, rows: i32) -> Vec<HeatTick> {
         return out;
     }
     if gran == 1 {
-        for (i, c) in cells.iter().enumerate() {
-            if i % 5 != 0 || c.label.len() < 10 {
-                continue;
-            }
-            let d = c.label[8..10].trim_start_matches('0');
-            out.push(HeatTick {
-                col: i as i32,
-                label: format!("{}日", if d.is_empty() { "0" } else { d }).into(),
-            });
+        // 日历排布：每一列固定是一个星期几，表头按起始日轮转
+        for col in 0..7 {
+            let wd = (col + week_start) % 7;
+            out.push(HeatTick { col, label: wd_short(wd as i64).into() });
         }
         return out;
     }
@@ -4117,8 +4154,13 @@ fn sync_stats(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     app.set_stat_avg(if timed > 0 { fmt_span(ms / timed).into() } else { "--".into() });
     app.set_stat_completed(format!("{} 次", completed).into());
 
-    // 「听完 90%」口径：曲目数 / 占全库比例 / 这些曲目的累计收听时长
-    let (p90, p90_ms) = state.borrow().db.completed_90();
+    // 「听完 N%」口径：曲目数 / 占全库比例 / 这些曲目的累计收听时长
+    let (p90, p90_ms, stats_pct) = {
+        let s = state.borrow();
+        let (a, b) = s.db.completed_at(s.stats_pct as f64 / 100.0);
+        (a, b, s.stats_pct)
+    };
+    app.set_stat_pct(stats_pct);
     let lib_total = state.borrow().db.track_count().max(1) as i64;
     let pct = (p90 as f64 * 100.0 / lib_total as f64 * 10.0).round() / 10.0;
     app.set_stat_p90_count(p90.min(i32::MAX as i64) as i32);
@@ -4168,23 +4210,42 @@ fn sync_stats(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             }
         };
         let level = lv(c.ms, max_ms).max(lv(c.plays, max_plays));
-        let label = if c.label.is_empty() {
+        // 悬停明细：日期 + 星期 + 时长 + 次数
+        let day = if c.label.is_empty() {
+            String::new()
+        } else {
+            format!("{} {}", c.label, wd_short(c.wd))
+        };
+        let label = if day.is_empty() {
             String::new()
         } else if c.plays <= 0 {
-            format!("{} · 没有收听", c.label)
+            format!("{day} · 没有收听")
         } else if c.ms > 0 {
-            format!("{} · {} · {} 次", c.label, fmt_span(c.ms), c.plays)
+            format!("{} · {} · {} 次", day, fmt_span(c.ms), c.plays)
         } else {
-            format!("{} · 未记录时长 · {} 次", c.label, c.plays)
+            format!("{} · 未记录时长 · {} 次", day, c.plays)
         };
         heat.push(HeatCell { level, label: label.into() });
     }
-    let rows: i32 = if gran == 2 { 7 } else { 1 };
-    let cols: i32 = ((heat.len() as i32 + rows - 1) / rows).max(1);
-    let ticks = heat_ticks(&cells, gran, rows);
+    // 布局：周 1 行 × 7 列；月按日历 7 列、行数随当月天数；年 7 行 × 53 列
+    let (rows, cols, pad): (i32, i32, i32) = match gran {
+        1 => {
+            let pad = if cells.is_empty() {
+                0
+            } else {
+                (((cells[0].wd - week_start as i64) + 7) % 7) as i32
+            };
+            let rows = ((heat.len() as i32 + pad + 6) / 7).max(1);
+            (rows, 7, pad)
+        }
+        2 => (7, ((heat.len() as i32 + 6) / 7).max(1), 0),
+        _ => (1, (heat.len() as i32).max(1), 0),
+    };
+    let ticks = heat_ticks(&cells, gran, rows, week_start);
     app.set_heat_gran(gran);
     app.set_heat_rows(rows);
     app.set_heat_cols(cols);
+    app.set_heat_pad(pad);
     app.set_heat_ticks(ModelRc::new(VecModel::from(ticks)));
     app.set_heat_hover(-1);
     app.set_heat_cells(ModelRc::new(VecModel::from(heat)));
