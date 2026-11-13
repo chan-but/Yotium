@@ -786,6 +786,10 @@ struct AppState {
     play_tick_at: Instant,
     /// 统计页时间格粒度：0 周，1 月，2 年
     stats_gran: i32,
+    /// 各粒度往回翻的期数（0 = 本期）
+    stats_back: [i32; 3],
+    /// 周视图起始：0 周日 / 1 周一
+    stats_week_start: i32,
     /// 各列表排序：0 曲库 1 专辑 2 艺人 3 歌单 4 收藏 5 搜索 6 最近播放 7 详情
     sorts: [i32; 8],
     /// 各列表排序方向：true = 倒序（时间/次数类默认倒序）
@@ -1255,6 +1259,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         play_flushed_ms: 0,
         play_tick_at: Instant::now(),
         stats_gran: 0,
+        stats_back: [0; 3],
+        stats_week_start: 1,
         sorts,
         sort_desc,
         now_origin: 0,
@@ -2386,6 +2392,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let st = state.clone();
         app.on_heat_gran_changed(move |gran| {
             st.borrow_mut().stats_gran = gran.clamp(0, 2);
+            sync_stats(&app2, &st);
+        });
+    }
+    // 热力图翻页：dir = +1 往前一期（更早）/ -1 往后一期（不越过本期，最多回溯 3 年）
+    {
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_heat_page(move |dir| {
+            {
+                let mut s = st.borrow_mut();
+                let gran = s.stats_gran.clamp(0, 2);
+                let max = heat_max_back(gran);
+                s.stats_back[gran as usize] = (s.stats_back[gran as usize] + dir).clamp(0, max);
+            }
+            sync_stats(&app2, &st);
+        });
+    }
+    // 热力图「定位」：回到今日所在的周 / 月 / 年
+    {
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_heat_today(move || {
+            {
+                let mut s = st.borrow_mut();
+                let gran = s.stats_gran.clamp(0, 2) as usize;
+                s.stats_back[gran] = 0;
+            }
+            sync_stats(&app2, &st);
+        });
+    }
+    // 周视图起始日切换：0 周日 / 1 周一
+    {
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_heat_week_start_changed(move |ws| {
+            st.borrow_mut().stats_week_start = ws.clamp(0, 1);
             sync_stats(&app2, &st);
         });
     }
@@ -3969,18 +4011,58 @@ fn fmt_span(ms: i64) -> String {
     }
 }
 
-/// 由格子标签生成本年度/近一年的横轴刻度：跨月处打点，月粒度每列一个
+/// 热力图最多往回翻几期：周 156 周 / 月 36 个月 / 年 3 个自然年（含当年）
+fn heat_max_back(gran: i32) -> i32 {
+    match gran {
+        1 => 35,
+        2 => 2,
+        _ => 155,
+    }
+}
+
+/// 周区间文字：同月只写一次月份，跨月/跨年逐段补全
+fn week_label(cells: &[db::HeatCell]) -> String {
+    let a = cells.first().map(|c| c.label.as_str()).unwrap_or("");
+    let b = cells.last().map(|c| c.label.as_str()).unwrap_or("");
+    if a.len() < 10 || b.len() < 10 {
+        return String::new();
+    }
+    let (ay, am, ad) = (&a[0..4], &a[5..7], &a[8..10]);
+    let (by, bm, bd) = (&b[0..4], &b[5..7], &b[8..10]);
+    if ay != by {
+        format!("{ay}/{am}/{ad} – {by}/{bm}/{bd}")
+    } else if am != bm {
+        format!("{ay}/{am}/{ad} – {bm}/{bd}")
+    } else {
+        format!("{ay}/{am}/{ad} – {bd}")
+    }
+}
+
+/// 横轴刻度：周一天一个日期，月每 5 天一个日号，年按月分界
 fn heat_ticks(cells: &[db::HeatCell], gran: i32, rows: i32) -> Vec<HeatTick> {
     let rows = rows.max(1) as usize;
     let mut out: Vec<HeatTick> = Vec::new();
-    if gran == 1 {
+    if gran == 0 {
         for (i, c) in cells.iter().enumerate() {
-            let label = &c.label;
-            let y = label.split('-').next().unwrap_or("");
-            let m = label.rsplit('-').next().unwrap_or("").parse::<i32>().unwrap_or(0);
+            if c.label.len() < 10 {
+                continue;
+            }
             out.push(HeatTick {
                 col: i as i32,
-                label: if m == 1 { format!("{}年", y) } else { format!("{}月", m) }.into(),
+                label: format!("{}/{}", &c.label[5..7], &c.label[8..10]).into(),
+            });
+        }
+        return out;
+    }
+    if gran == 1 {
+        for (i, c) in cells.iter().enumerate() {
+            if i % 5 != 0 || c.label.len() < 10 {
+                continue;
+            }
+            let d = c.label[8..10].trim_start_matches('0');
+            out.push(HeatTick {
+                col: i as i32,
+                label: format!("{}日", if d.is_empty() { "0" } else { d }).into(),
             });
         }
         return out;
@@ -4015,18 +4097,18 @@ fn heat_ticks(cells: &[db::HeatCell], gran: i32, rows: i32) -> Vec<HeatTick> {
 /// 统计页：概览数字 / Top 10 / 时间格子（周 / 月 / 年）
 fn sync_stats(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let t0 = Instant::now();
-    let (plays, ms, completed, timed, tops, cells, gran) = {
+    let (plays, ms, completed, timed, tops, cells, gran, back, max_back, days, week_start) = {
         let s = state.borrow();
         let (plays, ms, completed, timed) = s.db.history_totals();
         let tops = s.db.top_tracks(10);
         let gran = s.stats_gran.clamp(0, 2);
-        let cells = match gran {
-            1 => s.db.heat_months(12),
-            2 => s.db.heat_year(),
-            // 周视图：最近 12 周（此前误用 52 周，和「年」视图都是 7×53 的日格子，看起来一模一样）
-            _ => s.db.heat_days(12, s.db.today_weekday()),
-        };
-        (plays, ms, completed, timed, tops, cells, gran)
+        let max_back = heat_max_back(gran);
+        let back = s.stats_back[gran as usize].clamp(0, max_back);
+        let week_start = s.stats_week_start;
+        let start = s.db.period_start(gran, back as i64, week_start as i64);
+        let days = s.db.period_days(gran, &start);
+        let cells = s.db.heat_range(&start, days);
+        (plays, ms, completed, timed, tops, cells, gran, back, max_back, days, week_start)
     };
 
     app.set_stat_duration(fmt_span(ms).into());
@@ -4097,7 +4179,7 @@ fn sync_stats(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         };
         heat.push(HeatCell { level, label: label.into() });
     }
-    let rows: i32 = if gran == 1 { 1 } else { 7 };
+    let rows: i32 = if gran == 2 { 7 } else { 1 };
     let cols: i32 = ((heat.len() as i32 + rows - 1) / rows).max(1);
     let ticks = heat_ticks(&cells, gran, rows);
     app.set_heat_gran(gran);
@@ -4106,14 +4188,34 @@ fn sync_stats(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     app.set_heat_ticks(ModelRc::new(VecModel::from(ticks)));
     app.set_heat_hover(-1);
     app.set_heat_cells(ModelRc::new(VecModel::from(heat)));
-    app.set_heat_summary(
-        match gran {
-            1 => format!("近 12 个月共 {} · {} 次", fmt_span(sum_ms), sum_plays),
-            2 => format!("本年度共 {} · {} 次", fmt_span(sum_ms), sum_plays),
-            _ => format!("近 12 周共 {} · {} 次", fmt_span(sum_ms), sum_plays),
+
+    // 区间标题 / 图例 / 翻页可用性都随视图真实变化
+    let period = if gran == 0 {
+        week_label(&cells)
+    } else if gran == 1 {
+        match cells.first() {
+            Some(c) if c.label.len() >= 7 => {
+                format!("{} 年 {} 月", &c.label[..4], &c.label[5..7])
+            }
+            _ => String::new(),
         }
-        .into(),
-    );
+    } else {
+        match cells.first() {
+            Some(c) if c.label.len() >= 4 => format!("{} 年", &c.label[..4]),
+            _ => String::new(),
+        }
+    };
+    let legend = match gran {
+        1 => format!("{} {} 天，每格一天", if back == 0 { "本月" } else { "该月" }, days),
+        2 => format!("{} {} 天，每格一天", period, days),
+        _ => format!("{} 7 天，每格一天", if back == 0 { "本周" } else { "该周" }),
+    };
+    app.set_heat_period(period.clone().into());
+    app.set_heat_legend(legend.into());
+    app.set_heat_week_start(week_start);
+    app.set_heat_can_left(back < max_back);
+    app.set_heat_can_right(back > 0);
+    app.set_heat_summary(format!("{} 共 {} · {} 次", period, fmt_span(sum_ms), sum_plays).into());
 
     if state.borrow().auto.is_some() {
         let ms = t0.elapsed().as_secs_f32() * 1000.0;

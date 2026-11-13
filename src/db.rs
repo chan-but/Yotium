@@ -1027,21 +1027,20 @@ impl Db {
         .unwrap_or_default()
     }
 
-    /// 时间格子：从最早的周日一直到今天，按日期升序；每条含时长的格子对应一天
-    ///
-    /// `weeks` 为完整周数（不含本周），`today_wd` 为今天是周几（0=周日）。
-    pub fn heat_days(&self, weeks: i64, today_wd: i64) -> Vec<HeatCell> {
-        let days = weeks * 7 + today_wd;
+    /// 指定区间内的逐日格子：从 `start`（YYYY-MM-DD）起连续 `days` 天，按日期升序。
+    /// 周 / 月 / 年三个视图共用，格子数就是区间真实天数。
+    pub fn heat_range(&self, start: &str, days: i64) -> Vec<HeatCell> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare_cached(
-            "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < ?1),
-             days AS (SELECT date('now','localtime','-' || n || ' days') AS day FROM seq),
+            "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < ?2 - 1),
+             days AS (SELECT date(?1, '+' || n || ' days') AS day FROM seq),
              agg AS (
                  SELECT date(played_at,'unixepoch','localtime') AS day,
                         SUM(CASE WHEN ms_played >= 1000 THEN ms_played ELSE 0 END) AS ms,
                         COUNT(*) AS plays
                  FROM play_history
-                 WHERE played_at >= strftime('%s','now') - (?1 + 2) * 86400
+                 WHERE date(played_at,'unixepoch','localtime')
+                       BETWEEN ?1 AND date(?1, '+' || (?2 - 1) || ' days')
                  GROUP BY day
              )
              SELECT d.day, COALESCE(a.ms, 0), COALESCE(a.plays, 0)
@@ -1051,7 +1050,7 @@ impl Db {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
-        stmt.query_map(params![days], |r| {
+        stmt.query_map(params![start, days], |r| {
             Ok(HeatCell {
                 label: r.get(0)?,
                 ms: r.get(1)?,
@@ -1062,96 +1061,44 @@ impl Db {
         .unwrap_or_default()
     }
 
-    /// 月粒度时间格子：最近 `months` 个月（含本月），按月份升序
-    pub fn heat_months(&self, months: i64) -> Vec<HeatCell> {
+    /// 某粒度的区间首日：gran 0 周 / 1 月 / 2 年，`back` 为往回第几期（0 = 本期）。
+    /// 周视图按 `week_start`（0 周日 / 1 周一）对齐到该周第一天。
+    pub fn period_start(&self, gran: i32, back: i64, week_start: i64) -> String {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = match conn.prepare_cached(
-            "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < ?1 - 1),
-             ms AS (SELECT strftime('%Y-%m','now','localtime','-' || n || ' months') AS m FROM seq),
-             agg AS (
-                 SELECT strftime('%Y-%m', played_at, 'unixepoch', 'localtime') AS m,
-                        SUM(CASE WHEN ms_played >= 1000 THEN ms_played ELSE 0 END) AS ms,
-                        COUNT(*) AS plays
-                 FROM play_history
-                 GROUP BY m
-             )
-             SELECT ms.m, COALESCE(a.ms, 0), COALESCE(a.plays, 0)
-             FROM ms LEFT JOIN agg a ON a.m = ms.m
-             ORDER BY ms.m",
-        ) {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
+        let r: Result<String, _> = match gran {
+            1 => conn.query_row(
+                "SELECT date('now','localtime','start of month', printf('%d months', -?1))",
+                params![back],
+                |r| r.get(0),
+            ),
+            2 => conn.query_row(
+                "SELECT date('now','localtime','start of year', printf('%d years', -?1))",
+                params![back],
+                |r| r.get(0),
+            ),
+            _ => conn.query_row(
+                "SELECT date('now','localtime', printf('%d days',
+                        -(?1 * 7 + ((CAST(strftime('%w','now','localtime') AS INTEGER) - ?2 + 7) % 7))))",
+                params![back, week_start],
+                |r| r.get(0),
+            ),
         };
-        stmt.query_map(params![months], |r| {
-            Ok(HeatCell {
-                label: r.get(0)?,
-                ms: r.get(1)?,
-                plays: r.get(2)?,
-            })
-        })
-        .map(|it| it.filter_map(|r| r.ok()).collect())
-        .unwrap_or_default()
+        r.unwrap_or_default()
     }
 
-    /// 年粒度时间格子：本年度 1/1 到 12/31，前置补空格对齐到周日，
-    /// 返回长度 = 前导空格数 + 年内天数，按周（列）× 7 行排布，末尾不足一周的已在调用方裁剪。
-    pub fn heat_year(&self) -> Vec<HeatCell> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = match conn.prepare_cached(
-            "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < 377),
-             b AS (
-                 SELECT date('now','localtime','start of year') AS y0,
-                        CAST(strftime('%w', date('now','localtime','start of year')) AS INTEGER) AS pad
-             ),
-             cells AS (
-                 SELECT seq.i AS i,
-                        date(b.y0, '+' || (seq.i - b.pad) || ' days') AS day,
-                        b.y0 AS y0,
-                        date(b.y0, '+1 year', '-1 day') AS yend
-                 FROM seq, b
-             ),
-             agg AS (
-                 SELECT date(played_at,'unixepoch','localtime') AS day,
-                        SUM(CASE WHEN ms_played >= 1000 THEN ms_played ELSE 0 END) AS ms,
-                        COUNT(*) AS plays
-                 FROM play_history
-                 GROUP BY day
-             )
-             SELECT CASE WHEN c.day >= c.y0 AND c.day <= c.yend THEN c.day ELSE '' END,
-                    CASE WHEN c.day >= c.y0 AND c.day <= c.yend THEN COALESCE(a.ms, 0) ELSE 0 END,
-                    CASE WHEN c.day >= c.y0 AND c.day <= c.yend THEN COALESCE(a.plays, 0) ELSE 0 END
-             FROM cells c LEFT JOIN agg a ON a.day = c.day
-             ORDER BY c.i",
-        ) {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
-        };
-        let mut out: Vec<HeatCell> = stmt
-            .query_map([], |r| {
-                Ok(HeatCell {
-                    label: r.get(0)?,
-                    ms: r.get(1)?,
-                    plays: r.get(2)?,
-                })
-            })
-            .map(|it| it.filter_map(|r| r.ok()).collect())
-            .unwrap_or_default();
-        // 去掉年末之后的尾部空白格，长度正好是「前导空格 + 年内天数」
-        while matches!(out.last(), Some(c) if c.label.is_empty()) {
-            out.pop();
+    /// 区间天数：周固定 7，月按当月真实天数，年按 365 / 366
+    pub fn period_days(&self, gran: i32, start: &str) -> i64 {
+        if gran == 0 {
+            return 7;
         }
-        out
-    }
-
-    /// 今天是周几（0=周日），用于时间格子对齐
-    pub fn today_weekday(&self) -> i64 {
         let conn = self.conn.lock().unwrap();
-        conn.query_row(
-            "SELECT CAST(strftime('%w','now','localtime') AS INTEGER)",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0)
+        let sql = if gran == 1 {
+            "SELECT CAST(strftime('%d', date(?1, '+1 month', '-1 day')) AS INTEGER)"
+        } else {
+            "SELECT CAST(strftime('%j', date(?1, '+1 year', '-1 day')) AS INTEGER)"
+        };
+        conn.query_row(sql, params![start], |r| r.get(0))
+            .unwrap_or(if gran == 1 { 30 } else { 365 })
     }
 
     pub fn recent_plays(&self, limit: usize) -> Vec<TrackRow> {
