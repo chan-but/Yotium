@@ -23,6 +23,31 @@ type LPARAM = isize;
 type LRESULT = isize;
 type BOOL = i32;
 type DWORD = u32;
+type HHOOK = *mut std::ffi::c_void;
+type HOOKPROC = unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT;
+type SUBCLASSPROC = unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM, usize, usize) -> LRESULT;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RECTW {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct GUITHREADINFO {
+    cbSize: DWORD,
+    flags: DWORD,
+    hwndActive: HWND,
+    hwndFocus: HWND,
+    hwndCapture: HWND,
+    hwndMenuOwner: HWND,
+    hwndMoveSize: HWND,
+    hwndCaret: HWND,
+    rcCaret: RECTW,
+}
 
 #[repr(C)]
 struct WNDCLASSW {
@@ -132,6 +157,22 @@ extern "system" {
     fn SendMessageW(h: HWND, msg: UINT, w: WPARAM, l: LPARAM) -> LRESULT;
     fn IsZoomed(h: HWND) -> BOOL;
     fn ShowWindow(h: HWND, cmd: i32) -> BOOL;
+    fn GetActiveWindow() -> HWND;
+    fn GetFocus() -> HWND;
+    fn GetClassNameW(h: HWND, buf: *mut u16, max: i32) -> i32;
+    fn WindowFromPoint(p: POINT) -> HWND;
+    fn GetGUIThreadInfo(tid: DWORD, info: *mut GUITHREADINFO) -> BOOL;
+    fn GetWindowRect(h: HWND, r: *mut RECTW) -> BOOL;
+    fn GetClientRect(h: HWND, r: *mut RECTW) -> BOOL;
+    fn SetWindowsHookExW(id: i32, proc: HOOKPROC, inst: HINSTANCE, tid: DWORD) -> HHOOK;
+    fn CallNextHookEx(hook: HHOOK, code: i32, w: WPARAM, l: LPARAM) -> LRESULT;
+    fn UnhookWindowsHookEx(hook: HHOOK) -> BOOL;
+}
+
+#[link(name = "comctl32")]
+extern "system" {
+    fn SetWindowSubclass(h: HWND, proc: SUBCLASSPROC, id: usize, data: usize) -> BOOL;
+    fn DefSubclassProc(h: HWND, msg: UINT, w: WPARAM, l: LPARAM) -> LRESULT;
 }
 
 #[link(name = "shell32")]
@@ -595,7 +636,7 @@ pub fn cursor_client() -> Option<(i32, i32)> {
     }
 }
 
-/// 启动后主动提到前台：窗口已绘制但未激活时，首次点击会先被系统当作「激活」吞掉
+/// 启动后把主窗口提到前台（不参与首次点击命中逻辑，仅调整前后台关系）
 pub fn activate_main() -> bool {
     let h = main_hwnd();
     if h.is_null() {
@@ -662,4 +703,226 @@ pub fn dpi_scale() -> f32 {
     } else {
         dpi as f32 / 96.0
     }
+}
+
+// ---------------- WDIAG：首次点击 / 激活诊断 ----------------
+//
+// 默认关闭。只有环境变量 YOTIUM_WDIAG=1 时才安装窗口子类化与鼠标低级钩子，
+// 用于采集「第一次点击无效 / 双击整页放大」的现场证据；正常运行时零开销。
+
+const WM_NCHITTEST: UINT = 0x0084;
+const WM_MOUSEACTIVATE: UINT = 0x0021;
+const WM_ACTIVATE: UINT = 0x0006;
+const WM_LBUTTONDOWN: UINT = 0x0201;
+const WM_LBUTTONDBLCLK: UINT = 0x0203;
+const WM_NCLBUTTONDBLCLK: UINT = 0x00A3;
+const WM_SYSCOMMAND: UINT = 0x0112;
+const HTCLIENT: isize = 1;
+const WH_MOUSE_LL: i32 = 14;
+
+static WDIAG_ON: OnceLock<bool> = OnceLock::new();
+
+pub fn wdiag_enabled() -> bool {
+    *WDIAG_ON.get_or_init(|| {
+        std::env::var("YOTIUM_WDIAG").map(|v| v == "1").unwrap_or(false)
+            || std::env::args().any(|a| a == "--wdiag")
+    })
+}
+
+fn wlog(msg: &str) {
+    crate::dlog(&format!("[WDIAG] {msg}"));
+}
+
+fn win_tag(h: HWND) -> String {
+    if h.is_null() {
+        return "null".into();
+    }
+    unsafe {
+        let mut cls = [0u16; 64];
+        let cn = GetClassNameW(h, cls.as_mut_ptr(), 64);
+        let mut ttl = [0u16; 96];
+        let tn = GetWindowTextW(h, ttl.as_mut_ptr(), 96);
+        let mut pid: DWORD = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        format!(
+            "0x{:X} class=\"{}\" title=\"{}\" pid={}{}",
+            h as usize,
+            String::from_utf16_lossy(&cls[..cn.max(0) as usize]),
+            String::from_utf16_lossy(&ttl[..tn.max(0) as usize]),
+            pid,
+            if pid == std::process::id() { "(self)" } else { "" }
+        )
+    }
+}
+
+fn style_text(h: HWND) -> String {
+    unsafe {
+        let st = GetWindowLongPtrW(h, GWL_STYLE);
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let mut flags = Vec::new();
+        let bit = |v: isize, n: &'static str, out: &mut Vec<&'static str>| {
+            if v != 0 {
+                out.push(n);
+            }
+        };
+        bit(st & 0x00C0_0000, "WS_CAPTION", &mut flags);
+        bit(st & 0x0008_0000, "WS_SYSMENU", &mut flags);
+        bit(st & 0x0004_0000, "WS_THICKFRAME", &mut flags);
+        bit(st & 0x0001_0000, "WS_MAXIMIZEBOX", &mut flags);
+        bit(st & 0x0002_0000, "WS_MINIMIZEBOX", &mut flags);
+        bit(st & 0x1000_0000, "WS_VISIBLE", &mut flags);
+        bit(st & 0x0800_0000, "WS_BORDER", &mut flags);
+        bit(st & 0x0100_0000, "WS_MAXIMIZE", &mut flags);
+        bit(ex & 0x0008_0000, "WS_EX_LAYERED", &mut flags);
+        bit(ex & 0x0800_0000, "WS_EX_NOACTIVATE", &mut flags);
+        bit(ex & 0x0200_0000, "WS_EX_TOPMOST", &mut flags);
+        bit(ex & 0x0000_0080, "WS_EX_TOOLWINDOW", &mut flags);
+        format!("style=0x{st:08X} ex=0x{ex:08X} [{}]", flags.join("|"))
+    }
+}
+
+/// 一次性现场快照：前台 / 活动 / 焦点 / 光标下的窗口 / 本窗口样式
+fn snapshot(tag: &str) {
+    let h = main_hwnd();
+    unsafe {
+        let fg = GetForegroundWindow();
+        let act = GetActiveWindow();
+        let focus = GetFocus();
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        let under = WindowFromPoint(POINT { x: pt.x, y: pt.y });
+        let mut gi: GUITHREADINFO = std::mem::zeroed();
+        gi.cbSize = std::mem::size_of::<GUITHREADINFO>() as DWORD;
+        let fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+        GetGUIThreadInfo(fg_tid, &mut gi);
+        let mut wr: RECTW = std::mem::zeroed();
+        let mut cr: RECTW = std::mem::zeroed();
+        GetWindowRect(h, &mut wr);
+        GetClientRect(h, &mut cr);
+        wlog(&format!(
+            "{tag} cursor=({},{}) under={} fg={} active={} focus={} gui_active={} gui_focus={} zoomed={} rect=({},{}..{},{} ) client={}x{} {}",
+            pt.x, pt.y,
+            win_tag(under),
+            win_tag(fg),
+            win_tag(act),
+            win_tag(focus),
+            win_tag(gi.hwndActive),
+            win_tag(gi.hwndFocus),
+            IsZoomed(h),
+            wr.left, wr.top, wr.right, wr.bottom,
+            cr.right, cr.bottom,
+            style_text(h)
+        ));
+    }
+}
+
+unsafe extern "system" fn wdiag_subclass(
+    h: HWND,
+    msg: UINT,
+    w: WPARAM,
+    l: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    let ret = DefSubclassProc(h, msg, w, l);
+    let x = (l as i32) & 0xFFFF;
+    let y = ((l as i32) >> 16) & 0xFFFF;
+    match msg {
+        WM_NCHITTEST => {
+            // 客户区命中不刷屏，只记录非 HTCLIENT（说明系统把界面当成了标题栏/边框）
+            if ret as i32 != HTCLIENT as i32 {
+                wlog(&format!("NCHITTEST screen=({x},{y}) ret={ret}({})", ht_name(ret)));
+            }
+        }
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+            wlog(&format!(
+                "{} hit={} pt=({x},{y}) {}",
+                if msg == WM_NCLBUTTONDOWN { "NCLBUTTONDOWN" } else { "NCLBUTTONDBLCLK" },
+                ht_name(w as LRESULT),
+                style_text(h)
+            ));
+            snapshot(if msg == WM_NCLBUTTONDOWN { "NCL_DOWN" } else { "NCL_DBLCLK" });
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            wlog(&format!(
+                "{} client=({x},{y}) {}",
+                if msg == WM_LBUTTONDOWN { "LBUTTONDOWN" } else { "LBUTTONDBLCLK" },
+                style_text(h)
+            ));
+            snapshot(if msg == WM_LBUTTONDOWN { "L_DOWN" } else { "L_DBLCLK" });
+        }
+        WM_MOUSEACTIVATE => {
+            wlog(&format!("MOUSEACTIVATE ret={ret}"));
+        }
+        WM_ACTIVATE => {
+            wlog(&format!("ACTIVATE state={} (0=WA_INACTIVE)", w & 0xFFFF));
+        }
+        WM_SYSCOMMAND => {
+            if w & 0xFFF0 == 0xF030 || w & 0xFFF0 == 0xF120 {
+                wlog(&format!("SYSCOMMAND {} (maximize/restore)", w & 0xFFF0));
+            }
+        }
+        _ => {}
+    }
+    ret
+}
+
+fn ht_name(v: LRESULT) -> &'static str {
+    match v as i32 {
+        0 => "HTNOWHERE",
+        1 => "HTCLIENT",
+        2 => "HTCAPTION",
+        3 => "HTSYSMENU",
+        10 => "HTLEFT",
+        11 => "HTRIGHT",
+        12 => "HTTOP",
+        13 => "HTTOPLEFT",
+        14 => "HTTOPRIGHT",
+        15 => "HTBOTTOM",
+        16 => "HTBOTTOMLEFT",
+        17 => "HTBOTTOMRIGHT",
+        -1 => "HTTRANSPARENT",
+        _ => "?",
+    }
+}
+
+/// 低级鼠标钩子：即使点击被别的窗口吞掉，也能看到落点、前台与命中窗口
+unsafe extern "system" fn wdiag_mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code >= 0 && w as u32 == WM_LBUTTONDOWN {
+        snapshot("HOOK_L_DOWN");
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, w, l)
+}
+
+/// 启动诊断（仅 YOTIUM_WDIAG=1）：窗口子类化 + 鼠标钩子 + 前 12 秒状态采样
+pub fn start_wdiag() {
+    if !wdiag_enabled() {
+        return;
+    }
+    let h = main_hwnd();
+    if h.is_null() {
+        wlog("no hwnd");
+        return;
+    }
+    unsafe {
+        let ok = SetWindowSubclass(h, wdiag_subclass, 0x5744_4941, 0);
+        wlog(&format!("subclass hwnd=0x{:X} ok={ok}", h as usize));
+    }
+    snapshot("T0");
+    std::thread::spawn(|| unsafe {
+        let hook = SetWindowsHookExW(WH_MOUSE_LL, wdiag_mouse_hook, std::ptr::null_mut(), 0);
+        wlog(&format!("mouse hook 0x{:X}", hook as usize));
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        UnhookWindowsHookEx(hook);
+    });
+    std::thread::spawn(|| {
+        for i in 1..=24 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            snapshot(&format!("T{i}x500ms"));
+        }
+    });
 }

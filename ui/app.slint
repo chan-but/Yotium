@@ -2710,7 +2710,7 @@ export component AppWindow inherits Window {
     /// 聚焦模式：播放页（route 6）自动进入，或用户手动切沉浸；
     /// 隐藏左侧导航与顶部控件，底栏保留（播放页仍要能控制播放）
     property <bool> focus-mode: root.immersive || root.route == 6;
-    /// 定位：把当前播放曲目滚到视野内（各列表页可用）
+    /// 顶栏拖动（仅在指针移动超过阈值后触发）
     callback window-drag();
     callback window-close();
     /// 系统最小化（区别于迷你模式）
@@ -2879,15 +2879,31 @@ export component AppWindow inherits Window {
             background: #ffffff12;
         }
 
-        // 空白区=拖拽区，先声明保证按钮点击优先
+        // 空白区=拖拽区，先声明保证按钮点击优先。
+        // 只有按下后真的移动超过阈值才发起系统拖拽：若在按下时就发
+        // WM_NCLBUTTONDOWN(HTCAPTION)，普通单击会被系统当成标题栏按下吞掉，
+        // 同一位置的第二次按下还会触发「双击标题栏最大化」。
         drag-area := TouchArea {
             x: 0;
             y: 0;
             width: parent.width;
             height: parent.height;
+            property <length> press-x: 0px;
+            property <length> press-y: 0px;
+            property <bool> down: false;
             pointer-event(e) => {
                 if (e.kind == PointerEventKind.down) {
-                    root.window-drag();
+                    press-x = self.mouse-x;
+                    press-y = self.mouse-y;
+                    down = true;
+                } else if (e.kind == PointerEventKind.move && down) {
+                    if (self.mouse-x - press-x > 4px || press-x - self.mouse-x > 4px
+                        || self.mouse-y - press-y > 4px || press-y - self.mouse-y > 4px) {
+                        down = false;
+                        root.window-drag();
+                    }
+                } else {
+                    down = false;
                 }
             }
         }
@@ -4877,15 +4893,28 @@ export component AppWindow inherits Window {
         height: 52px;
         background: transparent;
 
-        // 顶部细拖拽条：顶栏隐藏后仍能拖动窗口
+        // 顶部细拖拽条：顶栏隐藏后仍能拖动窗口（同样只在移动后才发起拖拽）
         TouchArea {
             x: 0;
             y: 0;
             width: parent.width - 236px;
             height: 8px;
+            property <length> press-x: 0px;
+            property <length> press-y: 0px;
+            property <bool> down: false;
             pointer-event(e) => {
                 if (e.kind == PointerEventKind.down) {
-                    root.window-drag();
+                    press-x = self.mouse-x;
+                    press-y = self.mouse-y;
+                    down = true;
+                } else if (e.kind == PointerEventKind.move && down) {
+                    if (self.mouse-x - press-x > 4px || press-x - self.mouse-x > 4px
+                        || self.mouse-y - press-y > 4px || press-y - self.mouse-y > 4px) {
+                        down = false;
+                        root.window-drag();
+                    }
+                } else {
+                    down = false;
                 }
             }
         }

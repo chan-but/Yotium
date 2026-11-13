@@ -756,8 +756,6 @@ struct AppState {
     mini_at: Instant,
     /// 关闭主窗口时隐藏到托盘（false = 直接退出）
     close_tray: bool,
-    /// 自绘顶栏双击判定：最近一次拖动开始时刻
-    last_drag: Instant,
     /// 沉浸模式（隐藏顶栏底栏 + 最大化）
     immersive: bool,
     /// 当前窗口不透明度
@@ -1252,7 +1250,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         normal_max: false,
         mini_at: Instant::now(),
         close_tray: cfg_close_tray,
-        last_drag: Instant::now() - Duration::from_secs(5),
         immersive: false,
         opacity: cfg_opacity,
         meta_tx,
@@ -2466,39 +2463,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             toggle_mini(&app2, &st);
         });
     }
-    // ---- 自绘标题栏：拖动 / 双击最大化 ----
+    // ---- 自绘标题栏：拖动 ----
+    // 只有指针真的移动超过阈值（在 Slint 侧判断）才发起系统拖拽。
+    // 按下即发 WM_NCLBUTTONDOWN(HTCAPTION) 会把普通单击变成「标题栏按下」：
+    // 点击被吞掉，同一位置的第二次按下还会被系统当作双击标题栏而最大化。
+    // 双击顶栏因此不再最大化，窗口按钮仍是唯一的最大化入口。
     {
-        let app2 = app.clone_strong();
-        let st = state.clone();
         app.on_window_drag(move || {
-            // 只有顶栏（56 逻辑像素）内的按下才允许发起非客户区拖拽。
-            // 底栏的点击一旦走到 WM_NCLBUTTONDOWN(HTCAPTION)，系统的「双击标题栏最大化」
-            // 就会把整页放大（用户看到的「双击底栏整页放大」就是这条路径）。
-            let limit = (56.0 * app2.window().scale_factor()) as i32 + 8;
-            let inside = shell::cursor_client()
-                .map(|(_, y)| y >= 0 && y <= limit)
-                .unwrap_or(false);
-            if !inside {
-                dlog("WIN_DRAG_BLOCK");
-                return;
-            }
-            let double = {
-                let mut s = st.borrow_mut();
-                let d = s.last_drag.elapsed() < Duration::from_millis(400);
-                s.last_drag = if d {
-                    Instant::now() - Duration::from_secs(5)
-                } else {
-                    Instant::now()
-                };
-                d
-            };
-            if double {
-                dlog("WIN_MAX_TOGGLE");
-                shell::toggle_maximize();
-            } else {
-                shell::drag_window();
-            }
-            let _ = &app2;
+            shell::drag_window();
         });
     }
     // ---- 自绘标题栏：系统最小化（迷你模式是另一个按钮） ----
@@ -3258,8 +3230,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             shell::set_dark_titlebar();
             // winit 之后仍可能按初始样式把系统按钮加回来，起一个低频卫兵兜底
             shell::start_borderless_guard();
-            // 已经绘出首帧后主动提到前台：从终端/IDE 启动时窗口往往未激活，
-            // 首次点击会被系统当作「激活窗口」吞掉（用户反馈的刚进软件点不动）
+            // 诊断埋点默认关闭，仅 YOTIUM_WDIAG=1 时采集首次点击现场
+            shell::start_wdiag();
+            // 已经绘出首帧后主动提到前台：从终端/IDE 启动时新窗口可能落在
+            // 别的窗口后面，提一下更符合预期（首次点击的根因不在这里）
             let ok = shell::activate_main();
             dlog(&format!("WIN_ACTIVATE ok={ok}"));
             // 无边框后客户区尺寸才等于窗口尺寸，重新记录普通模式的还原尺寸
