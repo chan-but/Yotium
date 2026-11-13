@@ -3937,7 +3937,8 @@ fn sync_stats(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         let cells = match gran {
             1 => s.db.heat_months(12),
             2 => s.db.heat_year(),
-            _ => s.db.heat_days(52, s.db.today_weekday()),
+            // 周视图：最近 12 周（此前误用 52 周，和「年」视图都是 7×53 的日格子，看起来一模一样）
+            _ => s.db.heat_days(12, s.db.today_weekday()),
         };
         (plays, ms, completed, timed, tops, cells, gran)
     };
@@ -3947,6 +3948,14 @@ fn sync_stats(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     // 平均值只按「有时长记录」的播放算：老库的行只有次数没有时长
     app.set_stat_avg(if timed > 0 { fmt_span(ms / timed).into() } else { "--".into() });
     app.set_stat_completed(format!("{} 次", completed).into());
+
+    // 「听完 90%」口径：曲目数 / 占全库比例 / 这些曲目的累计收听时长
+    let (p90, p90_ms) = state.borrow().db.completed_90();
+    let lib_total = state.borrow().db.track_count().max(1) as i64;
+    let pct = (p90 as f64 * 100.0 / lib_total as f64 * 10.0).round() / 10.0;
+    app.set_stat_p90_count(p90.min(i32::MAX as i64) as i32);
+    app.set_stat_p90_ratio(format!("{pct}%").into());
+    app.set_stat_p90_time(fmt_span(p90_ms).into());
 
     // Top 10（封面走行缩略图缓存，未命中则排队解码）
     let mut items = Vec::with_capacity(tops.len());
@@ -4015,7 +4024,7 @@ fn sync_stats(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         match gran {
             1 => format!("近 12 个月共 {} · {} 次", fmt_span(sum_ms), sum_plays),
             2 => format!("本年度共 {} · {} 次", fmt_span(sum_ms), sum_plays),
-            _ => format!("近一年共 {} · {} 次", fmt_span(sum_ms), sum_plays),
+            _ => format!("近 12 周共 {} · {} 次", fmt_span(sum_ms), sum_plays),
         }
         .into(),
     );

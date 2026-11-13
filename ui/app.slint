@@ -1067,6 +1067,10 @@ component StatsPage inherits Rectangle {
     in property <int> total-plays: 0;
     in property <string> avg-duration: "--";
     in property <string> completed-text: "--";
+    /// 「听完 90%」口径：曲目数 / 占全库比例 / 这些曲目的累计收听时长
+    in property <int> p90-count: 0;
+    in property <string> p90-ratio: "0%";
+    in property <string> p90-time: "0 秒";
     in property <[StatTrack]> tops;
     in property <[HeatCell]> heat-cells;
     in property <[HeatTick]> heat-ticks;
@@ -1167,6 +1171,61 @@ component StatsPage inherits Rectangle {
                         Text { text: "完整播放"; color: #7a7a92; font-size: 12px; }
                         Text { text: root.completed-text; color: #c9b9ff; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
                     }
+                }
+            }
+
+            // 「听完 90%」卡片：曲目数 / 占全库比例 / 这些曲目的累计收听时长
+            Rectangle {
+                height: 66px;
+                border-radius: 16px;
+                background: #12121a;
+                border-width: 1px;
+                border-color: #8b7cff33;
+
+                Text {
+                    x: 16px;
+                    y: 13px;
+                    width: 180px;
+                    height: 18px;
+                    text: "听完 90% 的曲目";
+                    color: #b9b0e8;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Text {
+                    x: 16px;
+                    y: 34px;
+                    width: 260px;
+                    height: 16px;
+                    text: "这些曲目累计收听 " + root.p90-time;
+                    color: #7a7a92;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    x: parent.width - 160px;
+                    y: 10px;
+                    width: 144px;
+                    height: 26px;
+                    text: root.p90-count + " 首";
+                    color: #f0f0f5;
+                    font-size: 22px;
+                    font-weight: 700;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                Text {
+                    x: parent.width - 160px;
+                    y: 38px;
+                    width: 144px;
+                    height: 14px;
+                    text: "占全库 " + root.p90-ratio;
+                    color: #8574e8;
+                    font-size: 11px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
                 }
             }
 
@@ -1323,7 +1382,7 @@ component StatsPage inherits Rectangle {
                     HorizontalLayout {
                         height: 14px;
                         spacing: 4px;
-                        Text { text: root.heat-gran == 1 ? "过去 12 个月，每格一月" : (root.heat-gran == 2 ? "本年度，每格一天" : "最近一年，每格一天"); color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                        Text { text: root.heat-gran == 1 ? "过去 12 个月，每格一月" : (root.heat-gran == 2 ? "本年度，每格一天" : "最近 12 周，每格一天"); color: #5a5a70; font-size: 12px; vertical-alignment: center; }
                         Rectangle { horizontal-stretch: 1; }
                         Text { text: "少"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
                         Rectangle { width: 10px; height: 10px; border-radius: 2px; background: #ffffff0a; }
@@ -2497,6 +2556,10 @@ export component AppWindow inherits Window {
     in-out property <int> stat-plays: 0;
     in-out property <string> stat-avg: "0 分钟";
     in-out property <string> stat-completed: "";
+    /// 「听完 90%」口径
+    in-out property <int> stat-p90-count: 0;
+    in-out property <string> stat-p90-ratio: "0%";
+    in-out property <string> stat-p90-time: "0 秒";
     in-out property <[StatTrack]> stat-tops;
     in-out property <[HeatCell]> heat-cells;
     in-out property <[HeatTick]> heat-ticks;
@@ -3976,6 +4039,9 @@ export component AppWindow inherits Window {
             total-plays: root.stat-plays;
             avg-duration: root.stat-avg;
             completed-text: root.stat-completed;
+            p90-count: root.stat-p90-count;
+            p90-ratio: root.stat-p90-ratio;
+            p90-time: root.stat-p90-time;
             tops: root.stat-tops;
             heat-cells: root.heat-cells;
             heat-ticks: root.heat-ticks;
