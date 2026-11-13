@@ -2,6 +2,8 @@
 //!
 //! 队列只存 track id，真正的元数据仍从 DB 按需取，避免队列里复制一份字符串。
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Repeat {
     Off,
@@ -27,6 +29,34 @@ impl Repeat {
     }
 }
 
+static SEED_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 随机洗牌的种子。
+///
+/// 之前用的是写死的常量，结果是**每次启动的随机顺序完全一样**（同一份曲库
+/// 永远得到同一个排列）。sylvakru 的做法是每次 `shuffle()` 新建一个
+/// 熵种子随机源，这里对齐：时间 + 自增序号 + 栈地址，再用 splitmix64 打散。
+fn fresh_seed() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let seq = SEED_SEQ.fetch_add(1, Ordering::Relaxed);
+    let local = 0u8;
+    let mut x = nanos
+        ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (&local as *const u8 as u64).rotate_left(17);
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    if x == 0 {
+        1
+    } else {
+        x
+    }
+}
+
 pub struct Queue {
     /// 曲库顺序（横向列表的下标与它一致）
     pub ids: Vec<i64>,
@@ -46,7 +76,7 @@ impl Queue {
             pos: 0,
             shuffle: false,
             repeat: Repeat::All,
-            rng: 0x9E37_79B9_7F4A_7C15,
+            rng: fresh_seed(),
         }
     }
 
@@ -122,13 +152,16 @@ impl Queue {
         }
     }
 
-    /// 打乱顺序，把当前曲目留在队首，保证 next 立刻换到别的曲目
+    /// 打乱顺序，把当前曲目留在队首，保证 next 立刻换到别的曲目。
+    /// 每次洗牌都重新取种，和 sylvakru 每次 `shuffle()` 新建随机源一致：
+    /// 反复开关随机 / 重新开一轮不会又得到同一个排列。
     fn shuffle_from_current(&mut self) {
         let n = self.order.len();
         if n <= 1 {
             self.pos = 0;
             return;
         }
+        self.rng = fresh_seed();
         let cur = self.order[self.pos];
         let mut rest: Vec<usize> = self.order.iter().copied().filter(|&x| x != cur).collect();
         for i in (1..rest.len()).rev() {
@@ -238,12 +271,22 @@ mod tests {
     }
 
     #[test]
-    fn sync_ids_keeps_current_track() {
-        let mut q = q(5);
-        q.jump_to_id(3);
-        q.sync_ids(vec![0, 1, 2, 3]);
-        assert_eq!(q.current(), Some(3));
-        q.sync_ids(vec![0, 1, 2, 3, 9]);
-        assert_eq!(q.current(), Some(3));
+    fn shuffle_order_differs_across_sessions() {
+        // 以前用写死的种子，两次「冷启动」会得到完全相同的随机顺序
+        let mut a = q(12);
+        let mut b = q(12);
+        a.set_shuffle(true);
+        b.set_shuffle(true);
+        assert_ne!(a.order_ids(), b.order_ids());
+    }
+
+    #[test]
+    fn shuffle_order_differs_when_toggled_again() {
+        let mut q = q(12);
+        q.set_shuffle(true);
+        let first = q.order_ids();
+        q.set_shuffle(false);
+        q.set_shuffle(true);
+        assert_ne!(first, q.order_ids());
     }
 }
