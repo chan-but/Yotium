@@ -3177,14 +3177,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn refresh_total(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let total = state.borrow().db.track_count();
-    let mut s = state.borrow_mut();
-    let changed = s.total != total;
-    s.total = total;
-    if changed {
-        let ids = s.db.all_ids();
-        s.queue.sync_ids(ids);
+    {
+        let mut s = state.borrow_mut();
+        let changed = s.total != total;
+        s.total = total;
+        if changed {
+            let ids = s.db.all_ids();
+            s.queue.sync_ids(ids);
+        }
+        // 曲库歌曲总数只在曲库页内显示，顶栏不再重复
+        app.set_status_text("就绪".into());
     }
-    app.set_status_text(format!("{total} 首").into());
+    sync_nav(app, state);
+}
+
+/// 左侧竖向导航胶囊的计数：曲库/专辑/艺人/歌单/收藏/最近取条目总数，
+/// 统计取「累计收听达到曲目时长 90%」的曲目数与这些曲目的累计时长
+fn sync_nav(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    let (lib, albums, artists, playlists, favs, recents, stat, stat_ms) = {
+        let s = state.borrow();
+        let (c90, ms) = s.db.completed_90();
+        (
+            s.db.track_count(),
+            s.db.album_count(),
+            s.db.artist_count(),
+            s.db.playlists().len(),
+            s.db.favorite_count(),
+            s.db.recents_count(),
+            c90,
+            ms,
+        )
+    };
+    app.set_nav_lib(lib as i32);
+    app.set_nav_album(albums as i32);
+    app.set_nav_artist(artists as i32);
+    app.set_nav_playlist(playlists as i32);
+    app.set_nav_fav(favs as i32);
+    app.set_nav_recents(recents as i32);
+    app.set_nav_stat(stat as i32);
+    app.set_nav_stat_time(fmt_span(stat_ms).into());
 }
 
 /// 列表就绪后恢复上次的曲目与进度（保持暂停，点击播放才出声）
@@ -3420,11 +3451,10 @@ fn drain_lib(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
                     enter_route(app, state, 0);
                 }
                 let (ws, pv) = mem_mb();
-                let n = state.borrow().total;
                 let msg = if added == 0 && updated == 0 && removed == 0 {
-                    format!("曲库 {n} 首")
+                    "扫描完成".to_string()
                 } else {
-                    format!("曲库 {n} 首 · 新增 {added} · 更新 {updated} · 移除 {removed}")
+                    format!("扫描完成 · 新增 {added} · 更新 {updated} · 移除 {removed}")
                 };
                 app.set_status_text(msg.into());
                 dlog(&format!(
@@ -4099,6 +4129,8 @@ fn prepare_route(app: &AppWindow, state: &Rc<RefCell<AppState>>, route: i32) -> 
 
 /// 切换浏览页：按页面的数据源重设列表（切页发生在遮罩全遮时）
 fn enter_route(app: &AppWindow, state: &Rc<RefCell<AppState>>, route: i32) {
+    // 每次进入页面都刷新左侧导航的数量（收藏/歌单/历史会变）
+    sync_nav(app, state);
     if route == 8 {
         sync_detail(app, state);
         return;
@@ -4334,6 +4366,8 @@ fn toggle_fav_at(app: &AppWindow, state: &Rc<RefCell<AppState>>, abs: usize, det
     if app.get_route() == 4 {
         enter_route(app, state, 4);
     }
+    // 收藏数在左侧导航上要立刻更新
+    sync_nav(app, state);
     dlog(&format!("FAV id={id} on={on} detail={detail}"));
 }
 

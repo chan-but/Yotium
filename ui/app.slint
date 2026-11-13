@@ -106,6 +106,67 @@ component Capsule inherits Rectangle {
     }
 }
 
+// 左侧竖向导航胶囊：大号长方形圆角，名称在左上、数量在右上、说明文字居中
+component NavPill inherits Rectangle {
+    in property <string> title;
+    in property <string> desc;
+    in property <string> count;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 54px;
+    width: 172px;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: active ? #8b7cffcc : (nav_touch.has-hover ? #ffffff26 : #ffffff12);
+    background: active ? #8b7cff26 : (nav_touch.has-hover ? #ffffff0a : #ffffff06);
+
+    // 名称：左上角（字号比顶部胶囊更大）
+    Text {
+        x: 14px;
+        y: 7px;
+        width: parent.width - 80px;
+        height: 18px;
+        text: title;
+        color: active ? #e6e0ff : #dcdce6;
+        font-size: 15px;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // 数量：右侧
+    Text {
+        x: parent.width - 58px;
+        y: 7px;
+        width: 44px;
+        height: 18px;
+        text: count;
+        color: active ? #cec4ff : #8a8aa2;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // 说明文字：胶囊内居中
+    Text {
+        x: 14px;
+        y: 27px;
+        width: parent.width - 28px;
+        height: 15px;
+        text: desc;
+        color: active ? #ab9ef2 : #6f6f86;
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    nav_touch := TouchArea {
+        clicked => { clicked(); }
+    }
+}
+
 // 排序下拉按钮：菜单由页面内的 SortMenu 叠加层渲染（避免原生浮层的点击偏移）
 component SortPicker inherits Rectangle {
     in property <[string]> labels;
@@ -823,6 +884,11 @@ component BrowsePage inherits Rectangle {
     in-out property <bool> sort-menu-open: false;
     callback sort-changed(int);
     callback sort-dir-toggled();
+    /// 曲库页内置搜索（顶部搜索按钮已移除）
+    in property <bool> show-search: false;
+    in-out property <string> search-text: "";
+    callback search-edited(string);
+    callback search-submit(string);
 
     opacity: active ? 1.0 : 0.0;
     visible: active;
@@ -866,6 +932,23 @@ component BrowsePage inherits Rectangle {
                 }
             }
             Rectangle { horizontal-stretch: 1; background: transparent; }
+            if root.show-search : Rectangle {
+                width: 220px;
+                height: 28px;
+                border-radius: 999px;
+                background: #ffffff0a;
+                border-width: 1px;
+                border-color: #ffffff14;
+                LineEdit {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    height: parent.height;
+                    text <=> root.search-text;
+                    placeholder-text: "搜索曲库，回车查看";
+                    edited(t) => { root.search-edited(t); }
+                    accepted(t) => { root.search-submit(t); }
+                }
+            }
             sort-btn := SortPicker {
                 labels: root.sort-labels;
                 index: root.sort-index;
@@ -2396,6 +2479,17 @@ export component AppWindow inherits Window {
     in-out property <float> veil: 0.0;
     callback route-changed(int);
     property <[string]> route-titles: ["曲库", "专辑", "艺人", "歌单", "收藏", "搜索", "正在播放", "设置", "详情", "最近播放", "音乐统计"];
+
+    // ---------- 左侧竖向导航的计数（数量只在胶囊右侧显示） ----------
+    in-out property <int> nav-lib: 0;
+    in-out property <int> nav-album: 0;
+    in-out property <int> nav-artist: 0;
+    in-out property <int> nav-playlist: 0;
+    in-out property <int> nav-fav: 0;
+    in-out property <int> nav-recents: 0;
+    /// 统计口径：累计收听达到曲目时长 90% 的曲目数
+    in-out property <int> nav-stat: 0;
+    in-out property <string> nav-stat-time: "0 秒";
     in-out property <string> search-query: "";
 
     // ---------- 音乐统计 ----------
@@ -2632,17 +2726,6 @@ export component AppWindow inherits Window {
             Rectangle { width: 4px; background: transparent; }
             Rectangle { width: 1px; height: 16px; background: #ffffff14; }
 
-            HorizontalLayout {
-                spacing: 6px;
-                Capsule { label: "曲库"; active: root.route == 0; clicked => { root.route-changed(0); } }
-                Capsule { label: "专辑"; active: root.route == 1; clicked => { root.route-changed(1); } }
-                Capsule { label: "艺人"; active: root.route == 2; clicked => { root.route-changed(2); } }
-                Capsule { label: "歌单"; active: root.route == 3; clicked => { root.route-changed(3); } }
-                Capsule { label: "收藏"; active: root.route == 4; clicked => { root.route-changed(4); } }
-                Capsule { label: "搜索"; active: root.route == 5; clicked => { root.route-changed(5); } }
-                Capsule { label: "统计"; active: root.route == 10; clicked => { root.route-changed(10); } }
-            }
-
             Rectangle { horizontal-stretch: 1; background: transparent; }
 
             Text {
@@ -2655,7 +2738,6 @@ export component AppWindow inherits Window {
                 wrap: no-wrap;
             }
             Rectangle { width: 1px; height: 16px; background: #ffffff14; }
-            Capsule { label: "设置"; active: root.route == 7; clicked => { root.route-changed(7); } }
             Rectangle { width: 10px; background: transparent; }
 
             HorizontalLayout {
@@ -2677,11 +2759,92 @@ export component AppWindow inherits Window {
         }
     }
 
+    // ---------- 左侧竖向胶囊导航 ----------
+    if !root.mini && !root.immersive : Rectangle {
+        x: 0;
+        y: 56px;
+        width: 200px;
+        height: parent.height - 56px - 88px;
+        background: root.cfg-theme == 1 ? #030304 : #0d0d14;
+
+        Rectangle {
+            x: parent.width - 1px;
+            width: 1px;
+            height: parent.height;
+            background: #ffffff0d;
+        }
+
+        VerticalLayout {
+            x: 14px;
+            y: 14px;
+            width: 172px;
+            height: parent.height - 28px;
+            spacing: 7px;
+
+            NavPill {
+                title: "曲库";
+                desc: "全部歌曲";
+                count: root.nav-lib + "";
+                active: root.route == 0;
+                clicked => { root.route-changed(0); }
+            }
+            NavPill {
+                title: "专辑";
+                desc: "按专辑浏览";
+                count: root.nav-album + "";
+                active: root.route == 1;
+                clicked => { root.route-changed(1); }
+            }
+            NavPill {
+                title: "艺人";
+                desc: "按艺人浏览";
+                count: root.nav-artist + "";
+                active: root.route == 2;
+                clicked => { root.route-changed(2); }
+            }
+            NavPill {
+                title: "歌单";
+                desc: "自定义歌单";
+                count: root.nav-playlist + "";
+                active: root.route == 3;
+                clicked => { root.route-changed(3); }
+            }
+            NavPill {
+                title: "收藏";
+                desc: "我喜欢的歌";
+                count: root.nav-fav + "";
+                active: root.route == 4;
+                clicked => { root.route-changed(4); }
+            }
+            NavPill {
+                title: "最近";
+                desc: "最近播放";
+                count: root.nav-recents + "";
+                active: root.route == 9;
+                clicked => { root.route-changed(9); }
+            }
+            NavPill {
+                title: "统计";
+                desc: "90% 曲目 " + root.nav-stat-time;
+                count: root.nav-stat + "";
+                active: root.route == 10;
+                clicked => { root.route-changed(10); }
+            }
+            NavPill {
+                title: "设置";
+                desc: "目录与在线源";
+                count: "";
+                active: root.route == 7;
+                clicked => { root.route-changed(7); }
+            }
+        }
+    }
+
     // ---------- 内容区 ----------
     if !root.mini : Rectangle {
-        x: 0;
+        x: root.immersive ? 0px : 200px;
         y: root.immersive ? 0px : 56px;
-        width: parent.width;
+        width: root.immersive ? parent.width : parent.width - 200px;
         height: root.immersive ? parent.height : parent.height - 56px - 88px;
         background: root.cfg-theme == 1 ? #000000 : #0b0b10;
         clip: true;
@@ -2711,6 +2874,13 @@ export component AppWindow inherits Window {
             row-edit(i) => { root.tag-row-requested(i); }
             action-clicked => { root.batch-mode-toggle(); }
             action2-clicked => { root.batch-open-panel(); }
+            show-search: true;
+            search-text <=> root.search-query;
+            search-edited(t) => { root.search-changed(t); }
+            search-submit(t) => {
+                root.search-changed(t);
+                root.route-changed(5);
+            }
         }
 
         // ===== 1 专辑 =====

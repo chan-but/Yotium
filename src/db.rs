@@ -926,6 +926,35 @@ impl Db {
 
     // ---------- 播放历史 ----------
 
+    /// 最近播放的去重曲目数（左侧导航「最近」胶囊用）
+    pub fn recents_count(&self) -> usize {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(DISTINCT track_id) FROM play_history",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|v| v.max(0) as usize)
+        .unwrap_or(0)
+    }
+
+    /// 统计口径：累计收听 >= 曲目时长 90% 的曲目数，以及这些曲目的累计收听毫秒
+    pub fn completed_90(&self) -> (i64, i64) {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(g), 0) FROM (
+                SELECT SUM(CASE WHEN h.ms_played >= 1000 THEN h.ms_played ELSE 0 END) AS g
+                FROM play_history h JOIN tracks t ON t.id = h.track_id
+                WHERE t.duration > 0
+                GROUP BY h.track_id, t.duration
+                HAVING SUM(CASE WHEN h.ms_played >= 1000 THEN h.ms_played ELSE 0 END) >= 0.9 * t.duration * 1000
+             )",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or((0, 0))
+    }
+
     /// 开始一次播放，返回本次历史行 id；时长由 `update_play` 在播放中回填
     pub fn record_play(&self, track_id: i64, ms_played: i64) -> i64 {
         let conn = self.conn.lock().unwrap();
