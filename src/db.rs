@@ -372,6 +372,16 @@ impl Db {
         .flatten()
     }
 
+    /// 从曲库移除一条记录（只删数据库行，不动磁盘文件），并清掉关联的歌单/收藏/历史。
+    pub fn delete_track(&self, id: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM playlist_items WHERE track_id = ?1", params![id])?;
+        conn.execute("DELETE FROM favorites WHERE track_id = ?1", params![id])?;
+        conn.execute("DELETE FROM play_history WHERE track_id = ?1", params![id])?;
+        conn.execute("DELETE FROM tracks WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
     /// 标签写回后回填：字段、文件 mtime/size 与封面/歌词（None 表示不变）。
     pub fn update_track_file(
         &self,

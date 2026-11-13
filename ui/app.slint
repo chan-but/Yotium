@@ -678,8 +678,19 @@ component RowList inherits Rectangle {
     /// 是否显示行内「标签编辑」按钮（详情/搜索页没有接这条回调）
     in property <bool> row-edit-enabled: false;
     in-out property <length> scroll-y: 0px;
+    /// 单击选中的行（绝对下标）：只做高亮，不触发播放；切页由外层重置
+    in-out property <int> sel-index: -1;
 
     callback row-clicked(int);
+    /// 单击行：仅选中
+    callback row-selected(int);
+    /// 双击行：播放 / 进入详情
+    callback row-activated(int);
+    /// 右键行：上报行几何（右缘 x、行顶 y、行高），菜单据此锚定，不跟随鼠标
+    callback row-menu(int, length, length, length);
+    /// 单击行内专辑名 / 艺人名：跳到对应列表
+    callback row-album(int);
+    callback row-artist(int);
     callback row-fav(int);
     callback row-add(int);
     callback row-up(int);
@@ -703,6 +714,8 @@ component RowList inherits Rectangle {
         property <length> cell-h: root.mode == 0 ? 56px : 76px;
         /// 专辑 / 艺人卡片为双列；窗口起点由 Rust 对齐到偶数，故列号可直接用本地索引
         property <length> card-w: (self.width - 12px) / 2;
+        /// 专辑列：水平居中于歌名起点与时长起点之间（歌名、时长列位置本身不变）
+        property <length> album-x: (106px + (self.width - 176px)) / 2 - 90px;
 
         for row[i] in root.items : Rectangle {
             x: root.mode == 0 ? 0px : Math.mod(i, 2) * (view.card-w + 12px);
@@ -715,13 +728,29 @@ component RowList inherits Rectangle {
             height: root.mode == 0 ? view.cell-h - 4px : 64px;
             border-radius: root.mode == 0 ? 8px : 12px;
             border-width: root.mode == 0 ? 0px : 1px;
-            border-color: row_hover.has-hover ? #8b7cff5c : (row.is-current ? #8b7cffa8 : #ffffff0f);
+            border-color: row_hover.has-hover ? #8b7cff5c : (row.is-current ? #8b7cffa8 : (root.sel-index == root.start + i ? #8b7cff8c : #ffffff0f));
             background: root.mode == 0
-                ? (row_hover.has-hover ? #ffffff0d : (row.is-current ? #8b7cff1a : (row.is-selected ? #8b7cff2e : transparent)))
-                : (row_hover.has-hover ? #17171f : (row.is-current ? #8b7cff24 : #12121a));
+                ? (row_hover.has-hover ? #ffffff0d
+                    : (row.is-current ? #8b7cff1a
+                    : ((row.is-selected || root.sel-index == root.start + i) ? #8b7cff2e : transparent)))
+                : (row_hover.has-hover ? #17171f
+                    : (row.is-current ? #8b7cff24
+                    : (root.sel-index == root.start + i ? #8b7cff1f : #12121a)));
 
             row_hover := TouchArea {
-                clicked => { root.row-clicked(root.start + i); }
+                // 单击只选中；双击才播放（Slint 的 double-clicked 在第二击时额外触发，
+                // 因此双击顺序是「选中 → 播放」，符合预期）
+                clicked => { root.row-selected(root.start + i); }
+                double-clicked => { root.row-activated(root.start + i); }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                        // 只上报行几何：菜单锚定这一行，不跟随鼠标
+                        root.row-menu(root.start + i,
+                            self.absolute-position.x + self.width,
+                            self.absolute-position.y,
+                            self.height);
+                    }
+                }
             }
 
             // 当前播放行：左侧 2px 主色竖条（不参与动画）
@@ -787,7 +816,7 @@ component RowList inherits Rectangle {
             Text {
                 x: root.mode == 0 ? 106px : 68px;
                 y: root.mode == 0 ? 9px : 13px;
-                width: parent.width - (root.mode == 0 ? 466px : 108px);
+                width: root.mode == 0 ? Math.max(80px, view.album-x - 130px) : parent.width - 108px;
                 height: 18px;
                 text: row.title;
                 color: row.is-current ? #c9b9ff : #f0f0f5;
@@ -795,10 +824,42 @@ component RowList inherits Rectangle {
                 overflow: elide;
                 wrap: no-wrap;
             }
-            Text {
-                x: root.mode == 0 ? 106px : 68px;
-                y: root.mode == 0 ? 28px : 33px;
-                width: parent.width - (root.mode == 0 ? 466px : 108px);
+            // 歌曲行：歌名下方的艺人名可点击，跳到该艺人列表
+            if root.mode == 0 : Rectangle {
+                x: 106px;
+                y: 28px;
+                width: Math.min(sub_text.preferred-width, Math.max(80px, view.album-x - 130px));
+                height: 16px;
+                background: transparent;
+
+                sub_text := Text {
+                    width: 100%;
+                    height: 100%;
+                    text: row.sub;
+                    color: sub_touch.has-hover ? #b4a6ff : #7a7a92;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    wrap: no-wrap;
+                }
+                sub_touch := TouchArea {
+                    clicked => { root.row-artist(root.start + i); }
+                    // 右键也要能弹菜单（子级 TouchArea 会截获按下事件）
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                            // 换算回整行几何（本元素在行内 y=28px 处）
+                            root.row-menu(root.start + i,
+                                self.absolute-position.x - 106px + view.width,
+                                self.absolute-position.y - 28px,
+                                view.cell-h - 4px);
+                        }
+                    }
+                }
+            }
+            if root.mode != 0 : Text {
+                x: 68px;
+                y: 33px;
+                width: parent.width - 108px;
                 height: 16px;
                 text: row.sub;
                 color: #7a7a92;
@@ -815,17 +876,36 @@ component RowList inherits Rectangle {
                 tint: row_hover.has-hover ? #c0b4ff : #4a4a5e;
             }
 
-            if root.mode == 0 : Text {
-                x: parent.width - 344px;
+            // 歌曲行：专辑名可点击，跳到该专辑列表（列位置在歌名与时长之间居中）
+            if root.mode == 0 : Rectangle {
+                x: view.album-x;
                 y: 0;
                 width: 180px;
                 height: 100%;
-                text: row.album;
-                color: #7a7a92;
-                font-size: 12px;
-                vertical-alignment: center;
-                overflow: elide;
-                wrap: no-wrap;
+                background: transparent;
+
+                album_text := Text {
+                    width: 100%;
+                    height: 100%;
+                    text: row.album;
+                    color: album_touch.has-hover ? #b4a6ff : #7a7a92;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    wrap: no-wrap;
+                }
+                album_touch := TouchArea {
+                    clicked => { root.row-album(root.start + i); }
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                            // 换算回整行几何（本元素 x 即专辑列起点）
+                            root.row-menu(root.start + i,
+                                self.absolute-position.x - view.album-x + view.width,
+                                self.absolute-position.y,
+                                view.cell-h - 4px);
+                        }
+                    }
+                }
             }
             if root.mode == 0 : Text {
                 x: parent.width - 176px;
@@ -899,8 +979,15 @@ component BrowsePage inherits Rectangle {
     in property <int> mode: 0;
     in property <bool> select-mode: false;
     in-out property <length> scroll-y: 0px;
+    /// 单击选中的行（绝对下标）
+    in-out property <int> sel-index: -1;
 
     callback row-clicked(int);
+    callback row-selected(int);
+    callback row-activated(int);
+    callback row-menu(int, length, length, length);
+    callback row-album(int);
+    callback row-artist(int);
     callback row-fav(int);
     callback row-add(int);
     callback row-edit(int);
@@ -1052,7 +1139,7 @@ component BrowsePage inherits Rectangle {
                 vertical-alignment: center;
             }
             if root.mode == 0 : Text {
-                x: parent.width - 344px;
+                x: (106px + (parent.width - 176px)) / 2 - 90px;
                 width: 180px;
                 text: "专辑";
                 color: #5a5a70;
@@ -1084,7 +1171,13 @@ component BrowsePage inherits Rectangle {
                 select-mode: root.select-mode;
                 row-edit-enabled: true;
                 scroll-y <=> root.scroll-y;
+                sel-index <=> root.sel-index;
                 row-clicked(i) => { root.row-clicked(i); }
+                row-selected(i) => { root.row-selected(i); }
+                row-activated(i) => { root.row-activated(i); }
+                row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
+                row-album(i) => { root.row-album(i); }
+                row-artist(i) => { root.row-artist(i); }
                 row-fav(i) => { root.row-fav(i); }
                 row-add(i) => { root.row-add(i); }
                 row-edit(i) => { root.row-edit(i); }
@@ -2542,6 +2635,32 @@ component BatchPanel inherits Rectangle {
 
 // ---------- 主窗口 ----------
 
+// ---------- 行右键菜单项 ----------
+component MenuItem inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 34px;
+    border-radius: 6px;
+    background: mi_touch.has-hover ? #ffffff12 : transparent;
+
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: 100%;
+        text: label;
+        color: danger ? #ff8fa8 : (mi_touch.has-hover ? #f0f0f5 : #c8c8d8);
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+    }
+    mi_touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Yotium";
     width: 1120px;
@@ -2748,6 +2867,29 @@ export component AppWindow inherits Window {
 
     callback scan-requested();
     callback row-clicked(int);
+    /// 单击选中（绝对下标，-1 = 无）
+    in-out property <int> list-sel: -1;
+    in-out property <int> detail-sel: -1;
+    callback row-selected(int);
+    callback row-activated(int);
+    callback row-menu(int, length, length, length);
+    callback row-album(int);
+    callback row-artist(int);
+    callback detail-row-selected(int);
+    callback detail-row-activated(int);
+    callback detail-row-menu(int, length, length, length);
+    callback detail-row-album(int);
+    callback detail-row-artist(int);
+    // ---------- 行右键菜单（根级浮层，行锚定） ----------
+    in-out property <bool> menu-open: false;
+    /// 被右键行的右缘 x / 行顶 y / 行高（窗口坐标）
+    in-out property <length> menu-right-x: 0px;
+    in-out property <length> menu-row-y: 0px;
+    in-out property <length> menu-row-h: 0px;
+    /// 「移除」项文案随上下文变化（歌单内 / 曲库）
+    in-out property <string> menu-remove-label: "从曲库移除";
+    /// 0 下一首 1 播放 2 加入队列 3 定位到文件 4 移除 5 添加到歌单 6 编辑标签
+    callback track-menu-action(int);
     callback row-fav(int);
     callback row-add(int);
     callback detail-row-clicked(int);
@@ -2916,23 +3058,15 @@ export component AppWindow inherits Window {
             padding-bottom: 14px;
             spacing: 8px;
 
-            // 品牌：官方字标（原图 1:1 且上下留白很大，放大后裁出中间的字标带，
-            // 再用圆角裁切；字标本体已包含 Yotium 文字，不再重复写字标文本）
-            Rectangle {
-                width: 106px;
-                height: 24px;
-                border-radius: 7px;
-                background: #000000;
-                clip: true;
-
-                Image {
-                    x: 0;
-                    y: -36px;
-                    width: 106px;
-                    height: 106px;
-                    source: @image-url("../assets/logo_mark.png");
-                    image-fit: fill;
-                }
+            // 品牌：直接用字体渲染文字标识（仓耳小丸子），不再引用位图 logo
+            Text {
+                height: 28px;
+                text: "Yotium";
+                color: #f4f2ff;
+                font-family: "仓耳小丸子";
+                font-size: 22px;
+                letter-spacing: 0.5px;
+                vertical-alignment: center;
             }
             Rectangle { width: 4px; background: transparent; }
             Rectangle { width: 1px; height: 16px; background: #ffffff14; }
@@ -3075,7 +3209,13 @@ export component AppWindow inherits Window {
             total: root.route == 0 ? root.rows-total : 0;
             scroll-y <=> root.scroll-library;
             locate-clicked => { root.locate-requested(); }
+            sel-index: root.list-sel;
             row-clicked(i) => { root.row-clicked(i); }
+            row-selected(i) => { root.row-selected(i); }
+            row-activated(i) => { root.row-activated(i); }
+            row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
+            row-album(i) => { root.row-album(i); }
+            row-artist(i) => { root.row-artist(i); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
             row-edit(i) => { root.tag-row-requested(i); }
@@ -3106,7 +3246,13 @@ export component AppWindow inherits Window {
             total: root.route == 1 ? root.rows-total : 0;
             scroll-y <=> root.scroll-albums;
             locate-clicked => { root.locate-requested(); }
+            sel-index: root.list-sel;
             row-clicked(i) => { root.row-clicked(i); }
+            row-selected(i) => { root.row-selected(i); }
+            row-activated(i) => { root.row-activated(i); }
+            row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
+            row-album(i) => { root.row-album(i); }
+            row-artist(i) => { root.row-artist(i); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
         }
@@ -3127,7 +3273,13 @@ export component AppWindow inherits Window {
             total: root.route == 2 ? root.rows-total : 0;
             scroll-y <=> root.scroll-artists;
             locate-clicked => { root.locate-requested(); }
+            sel-index: root.list-sel;
             row-clicked(i) => { root.row-clicked(i); }
+            row-selected(i) => { root.row-selected(i); }
+            row-activated(i) => { root.row-activated(i); }
+            row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
+            row-album(i) => { root.row-album(i); }
+            row-artist(i) => { root.row-artist(i); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
         }
@@ -3149,7 +3301,13 @@ export component AppWindow inherits Window {
             total: root.route == 3 ? root.rows-total : 0;
             scroll-y <=> root.scroll-playlists;
             locate-clicked => { root.locate-requested(); }
+            sel-index: root.list-sel;
             row-clicked(i) => { root.row-clicked(i); }
+            row-selected(i) => { root.row-selected(i); }
+            row-activated(i) => { root.row-activated(i); }
+            row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
+            row-album(i) => { root.row-album(i); }
+            row-artist(i) => { root.row-artist(i); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
             action-clicked => { root.playlist-create(); }
@@ -3172,7 +3330,13 @@ export component AppWindow inherits Window {
             total: root.route == 4 ? root.rows-total : 0;
             scroll-y <=> root.scroll-favorites;
             locate-clicked => { root.locate-requested(); }
+            sel-index: root.list-sel;
             row-clicked(i) => { root.row-clicked(i); }
+            row-selected(i) => { root.row-selected(i); }
+            row-activated(i) => { root.row-activated(i); }
+            row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
+            row-album(i) => { root.row-album(i); }
+            row-artist(i) => { root.row-artist(i); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
             row-edit(i) => { root.tag-row-requested(i); }
@@ -3196,7 +3360,13 @@ export component AppWindow inherits Window {
             total: root.route == 9 ? root.rows-total : 0;
             scroll-y <=> root.scroll-recents;
             locate-clicked => { root.locate-requested(); }
+            sel-index: root.list-sel;
             row-clicked(i) => { root.row-clicked(i); }
+            row-selected(i) => { root.row-selected(i); }
+            row-activated(i) => { root.row-activated(i); }
+            row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
+            row-album(i) => { root.row-album(i); }
+            row-artist(i) => { root.row-artist(i); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
             row-edit(i) => { root.tag-row-requested(i); }
@@ -3277,7 +3447,7 @@ export component AppWindow inherits Window {
                     background: transparent;
                     Text { x: 10px; width: 34px; text: "#"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
                     Text { x: 106px; text: "标题"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
-                    Text { x: parent.width - 344px; width: 180px; text: "专辑"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                    Text { x: (106px + (parent.width - 176px)) / 2 - 90px; width: 180px; text: "专辑"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
                     Text { x: parent.width - 176px; width: 58px; text: "时长"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
                 }
 
@@ -3293,7 +3463,13 @@ export component AppWindow inherits Window {
                         total: root.route == 5 ? root.rows-total : 0;
                         mode: 0;
                         scroll-y <=> root.scroll-search;
+                        sel-index: root.list-sel;
                         row-clicked(i) => { root.row-clicked(i); }
+                        row-selected(i) => { root.row-selected(i); }
+                        row-activated(i) => { root.row-activated(i); }
+                        row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
+                        row-album(i) => { root.row-album(i); }
+                        row-artist(i) => { root.row-artist(i); }
                         row-fav(i) => { root.row-fav(i); }
                         row-add(i) => { root.row-add(i); }
                     }
@@ -3600,14 +3776,16 @@ export component AppWindow inherits Window {
                                 for line[i] in root.lyrics : Rectangle {
                                     x: 16px;
                                     // 行顶落在锚点（视口 25%）+ i 行，位移归零时当前行正好贴锚点
-                                    y: lyric_box.height * 0.25 + i * 36px;
+                                    // 悬停时整行轻微上浮 2px（行高与相邻行不变，不引起歌词跳动）
+                                    y: lyric_box.height * 0.25 + i * 36px
+                                        - (line_touch.has-hover && i != root.lyric-index ? 2px : 0px);
                                     width: lyric_box.width - 32px;
                                     height: 36px;
                                     border-radius: 8px;
-                                    // 行本身的高亮（不再做悬浮卡片浮层）；当前行靠字号与颜色区分
-                                    background: line_touch.has-hover && i != root.lyric-index ? #ffffff0f : transparent;
-                                    border-width: 1px;
-                                    border-color: line_touch.has-hover && i != root.lyric-index ? #ffffff1f : transparent;
+                                    // 不再画悬停卡片/圆角框：仅靠位移与文字提亮提示
+                                    background: transparent;
+                                    border-width: 0px;
+                                    animate y { duration: 90ms; easing: ease-out; }
 
                                     Text {
                                         width: 100%;
@@ -4142,7 +4320,7 @@ export component AppWindow inherits Window {
                     background: transparent;
                     Text { x: 10px; width: 34px; text: "#"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
                     Text { x: 106px; text: "标题"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
-                    Text { x: parent.width - 344px; width: 180px; text: "专辑"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                    Text { x: (106px + (parent.width - 176px)) / 2 - 90px; width: 180px; text: "专辑"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
                     Text { x: parent.width - 176px; width: 58px; text: "时长"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
                 }
 
@@ -4159,7 +4337,13 @@ export component AppWindow inherits Window {
                         mode: 0;
                         editable: root.detail-is-playlist;
                         scroll-y <=> root.scroll-detail;
+                        sel-index: root.detail-sel;
                         row-clicked(i) => { root.detail-row-clicked(i); }
+                        row-selected(i) => { root.detail-row-selected(i); }
+                        row-activated(i) => { root.detail-row-activated(i); }
+                        row-menu(i, rx, ry, rh) => { root.detail-row-menu(i, rx, ry, rh); }
+                        row-album(i) => { root.detail-row-album(i); }
+                        row-artist(i) => { root.detail-row-artist(i); }
                         row-fav(i) => { root.detail-row-fav(i); }
                         row-add(i) => { root.detail-row-add(i); }
                         row-up(i) => { root.detail-row-up(i); }
@@ -4781,6 +4965,57 @@ export component AppWindow inherits Window {
         prev => { root.prev-requested(); }
         next => { root.next-requested(); }
         expand => { root.mini-toggle(); }
+    }
+
+    // ---------- 行右键菜单 ----------
+    // 声明在根节点直接子级、不落在任何 clip 容器里；z 高于页面/导航/底栏，低于弹窗。
+    // 位置只由被右键行的几何决定（行右缘对齐、行顶对齐），不跟随鼠标。
+    if root.menu-open : Rectangle {
+        z: 119;
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        TouchArea { clicked => { root.menu-open = false; } }
+    }
+    if root.menu-open : Rectangle {
+        z: 120;
+        property <length> mw: 188px;
+        property <length> mh: 8px + 8px + 7 * 34px;
+        // 行右缘贴齐菜单右缘，再留 16px 内边距；夹到窗口内
+        property <length> px: Math.max(8px, Math.min(root.menu-right-x - 188px - 16px, root.width - 188px - 8px));
+        property <length> py: (root.menu-row-y + 250px > root.height - 12px)
+            ? Math.max(52px, root.menu-row-y + root.menu-row-h - 250px)
+            : root.menu-row-y;
+
+        x: px;
+        y: py;
+        width: mw;
+        height: mh;
+        border-radius: 10px;
+        background: #17171ff7;
+        border-width: 1px;
+        border-color: #ffffff1f;
+        drop-shadow-color: #000000a8;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 6px;
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 0px;
+            MenuItem { label: "下一首播放"; clicked => { root.menu-open = false; root.track-menu-action(0); } }
+            MenuItem { label: "播放"; clicked => { root.menu-open = false; root.track-menu-action(1); } }
+            MenuItem { label: "加入播放队列"; clicked => { root.menu-open = false; root.track-menu-action(2); } }
+            MenuItem { label: "定位到文件"; clicked => { root.menu-open = false; root.track-menu-action(3); } }
+            MenuItem {
+                label: root.menu-remove-label;
+                danger: true;
+                clicked => { root.menu-open = false; root.track-menu-action(4); }
+            }
+            MenuItem { label: "添加到歌单"; clicked => { root.menu-open = false; root.track-menu-action(5); } }
+            MenuItem { label: "编辑标签"; clicked => { root.menu-open = false; root.track-menu-action(6); } }
+        }
     }
 
     // 弹窗放最后，盖住内容区与控制栏

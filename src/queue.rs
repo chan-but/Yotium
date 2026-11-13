@@ -138,6 +138,49 @@ impl Queue {
         }
     }
 
+    /// 「下一首播放」：把 id 插到当前曲目之后（已在队里则挪过来，不重复）。
+    pub fn insert_next(&mut self, id: i64) {
+        let idx = match self.ids.iter().position(|&x| x == id) {
+            Some(i) => i,
+            None => {
+                self.ids.push(id);
+                self.ids.len() - 1
+            }
+        };
+        if let Some(p) = self.order.iter().position(|&i| i == idx) {
+            if p == self.pos {
+                return;
+            }
+            self.order.remove(p);
+            if p < self.pos {
+                self.pos -= 1;
+            }
+        }
+        let at = (self.pos + 1).min(self.order.len());
+        self.order.insert(at, idx);
+    }
+
+    /// 「加入播放队列」：放到队尾（已在队里则挪到队尾，不重复）。
+    pub fn push_back(&mut self, id: i64) {
+        let idx = match self.ids.iter().position(|&x| x == id) {
+            Some(i) => i,
+            None => {
+                self.ids.push(id);
+                self.ids.len() - 1
+            }
+        };
+        if let Some(p) = self.order.iter().position(|&i| i == idx) {
+            if p == self.pos {
+                return;
+            }
+            self.order.remove(p);
+            if p < self.pos {
+                self.pos -= 1;
+            }
+        }
+        self.order.push(idx);
+    }
+
     pub fn set_shuffle(&mut self, on: bool) {
         if on == self.shuffle {
             return;
@@ -278,6 +321,24 @@ mod tests {
         a.set_shuffle(true);
         b.set_shuffle(true);
         assert_ne!(a.order_ids(), b.order_ids());
+    }
+
+    #[test]
+    fn insert_next_plays_that_track_next() {
+        let mut q = q(5);
+        q.insert_next(4);
+        assert_eq!(q.next(false), Some(4));
+    }
+
+    #[test]
+    fn push_back_lands_at_queue_end() {
+        let mut q = q(5);
+        q.push_back(3);
+        assert_eq!(q.len(), 5);
+        assert_eq!(q.order_ids().last().copied(), Some(3));
+        let ids = q.order_ids();
+        assert_eq!(ids.len(), 5);
+        assert_eq!(ids.iter().filter(|&&x| x == 3).count(), 1);
     }
 
     #[test]

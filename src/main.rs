@@ -806,6 +806,10 @@ struct AppState {
     cover_mode: i32,
     /// 静音前的音量（点音量图标恢复用）
     vol_before_mute: Option<f32>,
+    /// 右键菜单当前指向的曲目 id
+    menu_id: Option<i64>,
+    /// 右键菜单来自详情页（歌单内「移除」语义不同）
+    menu_from_detail: bool,
 }
 
 /// 后台任务回传（网络 / 写盘）
@@ -1275,6 +1279,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         lyric_free_at: None,
         cover_mode,
         vol_before_mute: None,
+        menu_id: None,
+        menu_from_detail: false,
     }));
 
     // ---- P7 设置：外观 / 源开关 / 窗口行为 ----
@@ -1381,6 +1387,67 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(RowData { sel: Sel::Track(id), .. }) = row {
                 open_picker(&app2, &st, id);
             }
+        });
+        // ---- 列表交互：单击只选中、双击播放、右键菜单、专辑/艺人跳转 ----
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_row_selected(move |idx| {
+            let idx = idx.max(0) as usize;
+            if toggle_select_at(&app2, &st, idx) {
+                return;
+            }
+            app2.set_list_sel(idx as i32);
+            app2.set_detail_sel(-1);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_row_activated(move |idx| {
+            activate_browse(&app2, &st, idx.max(0) as usize);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_detail_row_selected(move |idx| {
+            app2.set_detail_sel(idx.max(0));
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_detail_row_activated(move |idx| {
+            activate_detail(&app2, &st, idx.max(0) as usize);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_row_menu(move |idx, rx, ry, rh| {
+            open_row_menu(&app2, &st, idx.max(0) as usize, false, rx, ry, rh);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_detail_row_menu(move |idx, rx, ry, rh| {
+            open_row_menu(&app2, &st, idx.max(0) as usize, true, rx, ry, rh);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_row_album(move |idx| {
+            jump_to_album(&app2, &st, idx.max(0) as usize, false);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_row_artist(move |idx| {
+            jump_to_artist(&app2, &st, idx.max(0) as usize, false);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_detail_row_album(move |idx| {
+            jump_to_album(&app2, &st, idx.max(0) as usize, true);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_detail_row_artist(move |idx| {
+            jump_to_artist(&app2, &st, idx.max(0) as usize, true);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_track_menu_action(move |action| {
+            track_menu_action(&app2, &st, action);
         });
     }
     {
@@ -4486,6 +4553,192 @@ fn activate_detail(app: &AppWindow, state: &Rc<RefCell<AppState>>, abs: usize) {
     }
     state.borrow_mut().now_origin = 8;
     play_track(app, state, id, 0.0, true);
+}
+
+/// 取某个列表行指向的曲目 id（浏览页 / 详情页）
+fn row_track_id(state: &Rc<RefCell<AppState>>, abs: usize, from_detail: bool) -> Option<i64> {
+    let row = if from_detail {
+        row_at_detail(state, abs)
+    } else {
+        row_at_browse(state, abs)
+    };
+    match row {
+        Some(RowData { sel: Sel::Track(id), .. }) => Some(id),
+        _ => None,
+    }
+}
+
+/// 右键菜单打开：只记目标曲目与行几何，菜单位置完全由行决定
+fn open_row_menu(
+    app: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    abs: usize,
+    from_detail: bool,
+    right_x: f32,
+    row_y: f32,
+    row_h: f32,
+) {
+    let Some(id) = row_track_id(state, abs, from_detail) else {
+        return;
+    };
+    let in_playlist = from_detail && detail_playlist(state).is_some();
+    {
+        let mut s = state.borrow_mut();
+        s.menu_id = Some(id);
+        s.menu_from_detail = from_detail;
+    }
+    app.set_menu_remove_label(if in_playlist { "从歌单移除" } else { "从曲库移除" }.into());
+    app.set_menu_right_x(right_x);
+    app.set_menu_row_y(row_y);
+    app.set_menu_row_h(row_h);
+    app.set_menu_open(true);
+    dlog(&format!(
+        "MENU_OPEN track={id} detail={from_detail} x={right_x:.0} y={row_y:.0} h={row_h:.0}"
+    ));
+}
+
+/// 单击专辑名：跳到该专辑的详情列表
+fn jump_to_album(app: &AppWindow, state: &Rc<RefCell<AppState>>, abs: usize, from_detail: bool) {
+    let Some(id) = row_track_id(state, abs, from_detail) else {
+        return;
+    };
+    let row = { state.borrow().db.track(id) };
+    let Some(t) = row else {
+        return;
+    };
+    if t.album.is_empty() {
+        flash_status(app, "这首曲目没有专辑信息");
+        return;
+    }
+    let origin = state.borrow().detail_origin;
+    let route = app.get_route();
+    open_detail(app, state, Sel::Album(t.album.clone(), t.artist.clone()));
+    // 从详情页里再跳到别的详情：保留最初的来源页，返回不会原地打转
+    if from_detail || route == 8 {
+        state.borrow_mut().detail_origin = origin;
+    }
+    dlog(&format!("JUMP_ALBUM track={id} album={}", t.album));
+}
+
+/// 单击艺人名：跳到该艺人的详情列表
+fn jump_to_artist(app: &AppWindow, state: &Rc<RefCell<AppState>>, abs: usize, from_detail: bool) {
+    let Some(id) = row_track_id(state, abs, from_detail) else {
+        return;
+    };
+    let row = { state.borrow().db.track(id) };
+    let Some(t) = row else {
+        return;
+    };
+    if t.artist.is_empty() {
+        flash_status(app, "这首曲目没有艺人信息");
+        return;
+    }
+    let origin = state.borrow().detail_origin;
+    let route = app.get_route();
+    open_detail(app, state, Sel::Artist(t.artist.clone()));
+    if from_detail || route == 8 {
+        state.borrow_mut().detail_origin = origin;
+    }
+    dlog(&format!("JUMP_ARTIST track={id} artist={}", t.artist));
+}
+
+/// 在资源管理器里定位曲目文件
+fn locate_track_file(app: &AppWindow, state: &Rc<RefCell<AppState>>, id: i64) {
+    let row = { state.borrow().db.track(id) };
+    let Some(t) = row else {
+        return;
+    };
+    if !std::path::Path::new(&t.path).exists() {
+        flash_status(app, "文件不存在，可能已被移动");
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", t.path))
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    dlog(&format!("LOCATE_FILE track={id} path={}", t.path));
+}
+
+/// 右键菜单「移除」：歌单内移除条目；其余场景从曲库移除记录（不删文件）
+fn remove_track_from_context(app: &AppWindow, state: &Rc<RefCell<AppState>>, id: i64) {
+    let from_detail = state.borrow().menu_from_detail;
+    let pid = if from_detail { detail_playlist(state) } else { None };
+    if let Some(pid) = pid {
+        state.borrow().db.remove_from_playlist(pid, id);
+        reload_playlist_detail(app, state);
+        flash_status(app, "已从歌单移除");
+        dlog(&format!("MENU_REMOVE track={id} playlist={pid}"));
+        return;
+    }
+    if state.borrow().db.delete_track(id).is_err() {
+        flash_status(app, "移除失败");
+        return;
+    }
+    {
+        let mut s = state.borrow_mut();
+        s.fav.remove(&id);
+        s.selected.remove(&id);
+    }
+    let route = app.get_route();
+    if route == 8 {
+        let sel = state.borrow().detail_sel.clone();
+        let origin = state.borrow().detail_origin;
+        if let Some(sel) = sel {
+            open_detail(app, state, sel);
+            state.borrow_mut().detail_origin = origin;
+        }
+    } else {
+        enter_route(app, state, route);
+    }
+    sync_nav(app, state);
+    flash_status(app, "已从曲库移除（未删除文件）");
+    dlog(&format!("MENU_REMOVE track={id} library"));
+}
+
+/// 右键菜单动作分发：0 下一首 1 播放 2 加入队列 3 定位到文件 4 移除 5 添加到歌单 6 编辑标签
+fn track_menu_action(app: &AppWindow, state: &Rc<RefCell<AppState>>, action: i32) {
+    let id = { state.borrow().menu_id };
+    let Some(id) = id else {
+        return;
+    };
+    match action {
+        0 => {
+            state.borrow_mut().queue.insert_next(id);
+            flash_status(app, "已设为下一首播放");
+            dlog(&format!("MENU_NEXT track={id}"));
+        }
+        1 => {
+            let (ids, from_detail) = {
+                let s = state.borrow();
+                if s.menu_from_detail {
+                    (s.detail.all_ids.clone(), true)
+                } else {
+                    (s.list.all_ids.clone(), false)
+                }
+            };
+            if ids.len() > 1 {
+                state.borrow_mut().queue.sync_ids(ids);
+            }
+            state.borrow_mut().now_origin = if from_detail { 8 } else { app.get_route() };
+            play_track(app, state, id, 0.0, true);
+            dlog(&format!("MENU_PLAY track={id}"));
+        }
+        2 => {
+            state.borrow_mut().queue.push_back(id);
+            flash_status(app, "已加入播放队列");
+            dlog(&format!("MENU_QUEUE_APPEND track={id}"));
+        }
+        3 => locate_track_file(app, state, id),
+        4 => remove_track_from_context(app, state, id),
+        5 => open_picker(app, state, id),
+        6 => open_tag_editor(app, state, id),
+        _ => {}
+    }
 }
 
 fn open_detail(app: &AppWindow, state: &Rc<RefCell<AppState>>, sel: Sel) {
