@@ -224,6 +224,19 @@ fn row_item(
         }
         None => None,
     };
+    let (artist_parts, artist_seps) = if matches!(r.sel, Sel::Track(_)) {
+        let (p, s) = db::split_artist_display(&r.sub);
+        (
+            ModelRc::new(VecModel::from(
+                p.into_iter().map(slint::SharedString::from).collect::<Vec<_>>(),
+            )),
+            ModelRc::new(VecModel::from(
+                s.into_iter().map(slint::SharedString::from).collect::<Vec<_>>(),
+            )),
+        )
+    } else {
+        (ModelRc::default(), ModelRc::default())
+    };
     RowItem {
         title: r.title.clone().into(),
         sub: r.sub.clone().into(),
@@ -234,6 +247,8 @@ fn row_item(
         is_current,
         is_fav: r.is_fav,
         is_selected,
+        artist_parts,
+        artist_seps,
     }
 }
 
@@ -1431,8 +1446,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         let app2 = app.clone_strong();
         let st = state.clone();
-        app.on_row_artist(move |idx| {
-            jump_to_artist(&app2, &st, idx.max(0) as usize, false);
+        app.on_row_artist_part(move |idx, part| {
+            jump_to_artist(&app2, &st, idx.max(0) as usize, part, false);
         });
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -1441,8 +1456,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         let app2 = app.clone_strong();
         let st = state.clone();
-        app.on_detail_row_artist(move |idx| {
-            jump_to_artist(&app2, &st, idx.max(0) as usize, true);
+        app.on_detail_row_artist_part(move |idx, part| {
+            jump_to_artist(&app2, &st, idx.max(0) as usize, part, true);
         });
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -4620,8 +4635,14 @@ fn jump_to_album(app: &AppWindow, state: &Rc<RefCell<AppState>>, abs: usize, fro
     dlog(&format!("JUMP_ALBUM track={id} album={}", t.album));
 }
 
-/// 单击艺人名：跳到该艺人的详情列表
-fn jump_to_artist(app: &AppWindow, state: &Rc<RefCell<AppState>>, abs: usize, from_detail: bool) {
+/// 单击艺人名：跳到该艺人的详情列表。part 是被点的那一段（合作曲拆分后各自独立）
+fn jump_to_artist(
+    app: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    abs: usize,
+    part: i32,
+    from_detail: bool,
+) {
     let Some(id) = row_track_id(state, abs, from_detail) else {
         return;
     };
@@ -4629,17 +4650,22 @@ fn jump_to_artist(app: &AppWindow, state: &Rc<RefCell<AppState>>, abs: usize, fr
     let Some(t) = row else {
         return;
     };
-    if t.artist.is_empty() {
+    let names = db::split_artists(&t.artist);
+    if names.is_empty() {
         flash_status(app, "这首曲目没有艺人信息");
         return;
     }
+    let name = names
+        .get(part.max(0) as usize)
+        .cloned()
+        .unwrap_or_else(|| names[0].clone());
     let origin = state.borrow().detail_origin;
     let route = app.get_route();
-    open_detail(app, state, Sel::Artist(t.artist.clone()));
+    open_detail(app, state, Sel::Artist(name.clone()));
     if from_detail || route == 8 {
         state.borrow_mut().detail_origin = origin;
     }
-    dlog(&format!("JUMP_ARTIST track={id} artist={}", t.artist));
+    dlog(&format!("JUMP_ARTIST track={id} part={part} artist={name}"));
 }
 
 /// 在资源管理器里定位曲目文件

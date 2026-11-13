@@ -128,6 +128,16 @@ CREATE INDEX IF NOT EXISTS idx_tracks_root   ON tracks(root);
 CREATE INDEX IF NOT EXISTS idx_tracks_album  ON tracks(album, album_artist, disc_no, track_no);
 CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
 
+-- 艺人拆分：一行曲目可能属于多个艺人（合作曲），展示仍用 tracks.artist 原串，
+-- 这里只服务艺人维度的聚合与跳转。PRIMARY KEY 保证同一首曲在同一艺人下只出现一次。
+CREATE TABLE IF NOT EXISTS track_artists (
+    track_id INTEGER NOT NULL,
+    artist   TEXT NOT NULL,
+    ord      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (track_id, artist)
+);
+CREATE INDEX IF NOT EXISTS idx_track_artists_artist ON track_artists(artist);
+
 CREATE TABLE IF NOT EXISTS playlists (
     id         INTEGER PRIMARY KEY,
     name       TEXT NOT NULL,
@@ -176,15 +186,66 @@ CREATE VIEW IF NOT EXISTS v_albums AS
     WHERE album <> ''
     GROUP BY album, album_artist;
 
-CREATE VIEW IF NOT EXISTS v_artists AS
-    SELECT artist,
-           COUNT(DISTINCT album) AS albums,
+-- 视图定义随拆分逻辑变化，先删后建，保证老库也能拿到新口径
+DROP VIEW IF EXISTS v_artists;
+CREATE VIEW v_artists AS
+    SELECT ta.artist,
+           COUNT(DISTINCT t.album) AS albums,
            COUNT(*) AS n,
-           MIN(CASE WHEN cover IS NOT NULL THEN cover END) AS cover
-    FROM tracks
-    WHERE artist <> ''
-    GROUP BY artist;
+           MIN(CASE WHEN t.cover IS NOT NULL THEN t.cover END) AS cover
+    FROM track_artists ta
+    JOIN tracks t ON t.id = ta.track_id
+    GROUP BY ta.artist;
 "#;
+
+/// 艺人分隔符：半角/全角的斜杠、分号、与号
+fn is_artist_sep(c: char) -> bool {
+    matches!(c, '/' | '／' | ';' | '；' | '&' | '＆')
+}
+
+/// 把艺人串拆成「展示片段 + 原分隔符」，拼回去与原串完全一致。
+/// 片段已去首尾空白；separators 比 parts 少一个。
+pub fn split_artist_display(artist: &str) -> (Vec<String>, Vec<String>) {
+    let mut raw: Vec<&str> = Vec::new();
+    let mut seps_chars: Vec<char> = Vec::new();
+    let mut start = 0usize;
+    for (i, c) in artist.char_indices() {
+        if is_artist_sep(c) {
+            raw.push(&artist[start..i]);
+            seps_chars.push(c);
+            start = i + c.len_utf8();
+        }
+    }
+    raw.push(&artist[start..]);
+    let parts: Vec<String> = raw.iter().map(|s| s.trim().to_string()).collect();
+    let mut seps = Vec::with_capacity(seps_chars.len());
+    for i in 0..seps_chars.len() {
+        // 分隔符两侧的原始空白并进分隔符，保证拼回去不丢空格
+        let before = &raw[i][raw[i].trim_end().len()..];
+        let after = &raw[i + 1][..raw[i + 1].len() - raw[i + 1].trim_start().len()];
+        seps.push(format!("{before}{}{after}", seps_chars[i]));
+    }
+    (parts, seps)
+}
+
+/// 艺人维度的拆分结果：去空白、去重（保序）。全是分隔符时回退成原串，避免曲目从艺人页消失。
+pub fn split_artists(artist: &str) -> Vec<String> {
+    let (parts, _) = split_artist_display(artist);
+    let mut out: Vec<String> = Vec::new();
+    for p in parts {
+        if p.is_empty() || out.iter().any(|x| x == &p) {
+            continue;
+        }
+        out.push(p);
+    }
+    if out.is_empty() {
+        let t = artist.trim();
+        if !t.is_empty() {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
 
 fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRow> {
     Ok(TrackRow {
@@ -206,6 +267,44 @@ fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRow> {
 
 const TRACK_COLS: &str =
     "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration, cover, lyrics";
+
+/// 与 TRACK_COLS 同序，但带上 t. 前缀：JOIN track_artists 时 artist 列会重名
+const TRACK_COLS_T: &str = "t.id, t.path, t.title, t.artist, t.album, t.album_artist, \
+     t.track_no, t.disc_no, t.year, t.genre, t.duration, t.cover, t.lyrics";
+
+/// 按当前规则重建整张艺人拆分表（老库升级 / 修复用）
+pub fn rebuild_track_artists(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("DELETE FROM track_artists;")?;
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare("SELECT id, artist FROM tracks")?;
+        let it = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        it.filter_map(|r| r.ok()).collect()
+    };
+    let mut ins = conn.prepare(
+        "INSERT OR IGNORE INTO track_artists (track_id, artist, ord) VALUES (?1, ?2, ?3)",
+    )?;
+    for (id, artist) in rows {
+        for (ord, name) in split_artists(&artist).into_iter().enumerate() {
+            ins.execute(params![id, name, ord as i64])?;
+        }
+    }
+    Ok(())
+}
+
+/// 单曲的艺人拆分行重写（upsert / 编辑标签后调用）
+fn refresh_track_artists(conn: &Connection, track_id: i64, artist: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM track_artists WHERE track_id = ?1",
+        params![track_id],
+    )?;
+    let mut ins = conn.prepare(
+        "INSERT OR IGNORE INTO track_artists (track_id, artist, ord) VALUES (?1, ?2, ?3)",
+    )?;
+    for (ord, name) in split_artists(artist).into_iter().enumerate() {
+        ins.execute(params![track_id, name, ord as i64])?;
+    }
+    Ok(())
+}
 
 /// 曲库/搜索/收藏/详情等歌曲列表的排序子句（表别名固定为 t）
 /// 0 专辑与音轨 1 标题 2 艺人 3 专辑 4 时长 5 加入曲库时间 6 播放次数 7 文件修改时间
@@ -305,6 +404,16 @@ impl Db {
             "ALTER TABLE play_history ADD COLUMN completed INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        // 老库回填：拆分表为空但已有曲目时，按当前规则整表重建一次
+        let filled: i64 = conn
+            .query_row("SELECT COUNT(*) FROM track_artists", [], |r| r.get(0))
+            .unwrap_or(0);
+        let tracks: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))
+            .unwrap_or(0);
+        if filled == 0 && tracks > 0 {
+            let _ = rebuild_track_artists(&conn);
+        }
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -375,6 +484,7 @@ impl Db {
     /// 从曲库移除一条记录（只删数据库行，不动磁盘文件），并清掉关联的歌单/收藏/历史。
     pub fn delete_track(&self, id: i64) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM track_artists WHERE track_id = ?1", params![id])?;
         conn.execute("DELETE FROM playlist_items WHERE track_id = ?1", params![id])?;
         conn.execute("DELETE FROM favorites WHERE track_id = ?1", params![id])?;
         conn.execute("DELETE FROM play_history WHERE track_id = ?1", params![id])?;
@@ -418,6 +528,8 @@ impl Db {
                 now_secs()
             ],
         )?;
+        // 艺人可能被改成合作串，拆分表跟着更新
+        let _ = refresh_track_artists(&conn, id, artist);
         Ok(())
     }
 
@@ -515,7 +627,9 @@ impl Db {
     pub fn artist_tracks_sorted(&self, artist: &str, sort: i32, desc: bool) -> Vec<TrackRow> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = match conn.prepare_cached(&format!(
-            "SELECT {TRACK_COLS} FROM tracks t WHERE t.artist = ?1
+            "SELECT {TRACK_COLS_T} FROM tracks t
+             JOIN track_artists ta ON ta.track_id = t.id
+             WHERE ta.artist = ?1
              ORDER BY {}",
             track_order_by(sort, desc)
         )) {
@@ -1253,6 +1367,14 @@ impl Db {
                     r.lyrics,
                     now
                 ])?;
+                // 曲目落库后立刻刷新它所属的艺人拆分（重扫/改标签都能补上）
+                if let Ok(id) = tx.query_row(
+                    "SELECT id FROM tracks WHERE path = ?1",
+                    params![r.path],
+                    |x| x.get::<_, i64>(0),
+                ) {
+                    let _ = refresh_track_artists(&tx, id, &r.artist);
+                }
             }
         }
         tx.commit()?;
@@ -1290,6 +1412,11 @@ impl Db {
                 params![root],
             )
             .unwrap_or(0);
+        // 清掉已删曲目残留的艺人拆分行
+        let _ = tx.execute(
+            "DELETE FROM track_artists WHERE track_id NOT IN (SELECT id FROM tracks)",
+            [],
+        );
         let _ = tx.commit();
         removed
     }
@@ -1351,6 +1478,74 @@ mod tests {
         assert_eq!(count(&db, "SELECT COUNT(*) FROM favorites"), 0);
         assert_eq!(count(&db, "SELECT COUNT(*) FROM playlist_items"), 0);
         assert_eq!(count(&db, "SELECT COUNT(*) FROM play_history"), 0);
+    }
+
+    #[test]
+    fn split_artists_handles_halfwidth_and_fullwidth_separators() {
+        assert_eq!(split_artists("A/B"), vec!["A", "B"]);
+        assert_eq!(split_artists(" A / B "), vec!["A", "B"]);
+        assert_eq!(split_artists("A；B"), vec!["A", "B"]);
+        assert_eq!(split_artists("A／B＆C"), vec!["A", "B", "C"]);
+        assert_eq!(split_artists("A ; B & C"), vec!["A", "B", "C"]);
+        // 重复艺人只保留一次；全分隔符回退成原串
+        assert_eq!(split_artists("A/A"), vec!["A"]);
+        assert_eq!(split_artists(" / "), vec!["/"]);
+        assert!(split_artists("").is_empty());
+        assert_eq!(split_artists("独唱"), vec!["独唱"]);
+    }
+
+    #[test]
+    fn split_display_rebuilds_original_string() {
+        for s in [
+            "A/B",
+            " A / B ",
+            "陈奕迅;eason and the duo band",
+            "A\u{3000}／\u{3000}B",
+            "独唱",
+        ] {
+            let (parts, seps) = split_artist_display(s);
+            let mut rebuilt = String::new();
+            for (i, p) in parts.iter().enumerate() {
+                rebuilt.push_str(p);
+                if i < seps.len() {
+                    rebuilt.push_str(&seps[i]);
+                }
+            }
+            assert_eq!(rebuilt, s.trim(), "展示串（去首尾空白）必须与原串一致");
+        }
+    }
+
+    #[test]
+    fn collab_tracks_are_listed_under_each_artist_once() {
+        let db = Db::in_memory().unwrap();
+        let mut collab = sample("c.mp3");
+        collab.artist = " 陈奕迅 / 韩红 ".into();
+        db.upsert_batch(&[sample("a.mp3"), collab]).unwrap();
+        assert_eq!(db.artist_count(), 3); // 原 A + 陈奕迅 + 韩红
+        assert_eq!(db.artist_tracks("陈奕迅").len(), 1);
+        assert_eq!(db.artist_tracks("韩红").len(), 1);
+        assert_eq!(db.artist_tracks("陈奕迅 / 韩红").len(), 0);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM track_artists"), 3);
+    }
+
+    #[test]
+    fn upsert_keeps_artist_split_in_sync() {
+        let db = Db::in_memory().unwrap();
+        db.upsert_batch(&[sample("a.mp3")]).unwrap();
+        assert_eq!(db.artist_tracks("A").len(), 1);
+        let mut changed = sample("a.mp3");
+        changed.artist = "A/B".into();
+        changed.mtime = 999;
+        db.upsert_batch(&[changed]).unwrap();
+        assert_eq!(db.artist_tracks("A").len(), 1);
+        assert_eq!(db.artist_tracks("B").len(), 1);
+        // 改回独唱后 B 不应再有曲目
+        let mut back = sample("a.mp3");
+        back.artist = "A".into();
+        back.mtime = 1000;
+        db.upsert_batch(&[back]).unwrap();
+        assert_eq!(db.artist_tracks("B").len(), 0);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM track_artists"), 1);
     }
 
     #[test]

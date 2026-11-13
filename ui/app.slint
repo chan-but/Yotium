@@ -10,6 +10,9 @@ export struct RowItem {
     is-current: bool,
     is-fav: bool,
     is-selected: bool,
+    /// 歌曲行副标题的艺人分段（合作曲按 / ; & 拆分）与原始分隔符，拼回去等于 sub
+    artist-parts: [string],
+    artist-seps: [string],
 }
 
 export struct LrcPickItem {
@@ -688,9 +691,9 @@ component RowList inherits Rectangle {
     callback row-activated(int);
     /// 右键行：上报行几何（右缘 x、行顶 y、行高），菜单据此锚定，不跟随鼠标
     callback row-menu(int, length, length, length);
-    /// 单击行内专辑名 / 艺人名：跳到对应列表
+    /// 单击行内专辑名跳到专辑；艺人名的第 part 段跳到该艺人
     callback row-album(int);
-    callback row-artist(int);
+    callback row-artist-part(int, int);
     callback row-fav(int);
     callback row-add(int);
     callback row-up(int);
@@ -824,34 +827,55 @@ component RowList inherits Rectangle {
                 overflow: elide;
                 wrap: no-wrap;
             }
-            // 歌曲行：歌名下方的艺人名可点击，跳到该艺人列表
+            // 歌曲行：歌名下方的艺人名可点击，跳到该艺人列表；合作曲按分段各自可点
             if root.mode == 0 : Rectangle {
                 x: 106px;
                 y: 28px;
-                width: Math.min(sub_text.preferred-width, Math.max(80px, view.album-x - 130px));
+                width: Math.max(80px, view.album-x - 130px);
                 height: 16px;
                 background: transparent;
+                clip: true;
 
-                sub_text := Text {
-                    width: 100%;
-                    height: 100%;
-                    text: row.sub;
-                    color: sub_touch.has-hover ? #b4a6ff : #7a7a92;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    wrap: no-wrap;
-                }
-                sub_touch := TouchArea {
-                    clicked => { root.row-artist(root.start + i); }
-                    // 右键也要能弹菜单（子级 TouchArea 会截获按下事件）
-                    pointer-event(e) => {
-                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
-                            // 换算回整行几何（本元素在行内 y=28px 处）
-                            root.row-menu(root.start + i,
-                                self.absolute-position.x - 106px + view.width,
-                                self.absolute-position.y - 28px,
-                                view.cell-h - 4px);
+                HorizontalLayout {
+                    spacing: 0px;
+                    for p[j] in row.artist-parts : Rectangle {
+                        width: p_text.preferred-width;
+                        height: 16px;
+                        background: transparent;
+
+                        p_text := Text {
+                            width: 100%;
+                            height: 100%;
+                            text: p;
+                            color: p_touch.has-hover ? #b4a6ff : #7a7a92;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            wrap: no-wrap;
+                        }
+                        p_touch := TouchArea {
+                            clicked => { root.row-artist-part(root.start + i, j); }
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                                    root.row-menu(root.start + i,
+                                        self.absolute-position.x - 106px + view.width,
+                                        self.absolute-position.y - 28px,
+                                        view.cell-h - 4px);
+                                }
+                            }
+                        }
+                        if j + 1 < row.artist-seps.length : Rectangle {
+                            width: s_text.preferred-width;
+                            height: 16px;
+                            background: transparent;
+                            s_text := Text {
+                                width: 100%;
+                                height: 100%;
+                                text: row.artist-seps[j];
+                                color: #7a7a92;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                wrap: no-wrap;
+                            }
                         }
                     }
                 }
@@ -987,7 +1011,7 @@ component BrowsePage inherits Rectangle {
     callback row-activated(int);
     callback row-menu(int, length, length, length);
     callback row-album(int);
-    callback row-artist(int);
+    callback row-artist-part(int, int);
     callback row-fav(int);
     callback row-add(int);
     callback row-edit(int);
@@ -1177,7 +1201,7 @@ component BrowsePage inherits Rectangle {
                 row-activated(i) => { root.row-activated(i); }
                 row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
                 row-album(i) => { root.row-album(i); }
-                row-artist(i) => { root.row-artist(i); }
+                row-artist-part(i, j) => { root.row-artist-part(i, j); }
                 row-fav(i) => { root.row-fav(i); }
                 row-add(i) => { root.row-add(i); }
                 row-edit(i) => { root.row-edit(i); }
@@ -2874,12 +2898,12 @@ export component AppWindow inherits Window {
     callback row-activated(int);
     callback row-menu(int, length, length, length);
     callback row-album(int);
-    callback row-artist(int);
+    callback row-artist-part(int, int);
     callback detail-row-selected(int);
     callback detail-row-activated(int);
     callback detail-row-menu(int, length, length, length);
     callback detail-row-album(int);
-    callback detail-row-artist(int);
+    callback detail-row-artist-part(int, int);
     // ---------- 行右键菜单（根级浮层，行锚定） ----------
     in-out property <bool> menu-open: false;
     /// 被右键行的右缘 x / 行顶 y / 行高（窗口坐标）
@@ -3215,7 +3239,7 @@ export component AppWindow inherits Window {
             row-activated(i) => { root.row-activated(i); }
             row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
             row-album(i) => { root.row-album(i); }
-            row-artist(i) => { root.row-artist(i); }
+            row-artist-part(i, j) => { root.row-artist-part(i, j); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
             row-edit(i) => { root.tag-row-requested(i); }
@@ -3252,7 +3276,7 @@ export component AppWindow inherits Window {
             row-activated(i) => { root.row-activated(i); }
             row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
             row-album(i) => { root.row-album(i); }
-            row-artist(i) => { root.row-artist(i); }
+            row-artist-part(i, j) => { root.row-artist-part(i, j); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
         }
@@ -3279,7 +3303,7 @@ export component AppWindow inherits Window {
             row-activated(i) => { root.row-activated(i); }
             row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
             row-album(i) => { root.row-album(i); }
-            row-artist(i) => { root.row-artist(i); }
+            row-artist-part(i, j) => { root.row-artist-part(i, j); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
         }
@@ -3307,7 +3331,7 @@ export component AppWindow inherits Window {
             row-activated(i) => { root.row-activated(i); }
             row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
             row-album(i) => { root.row-album(i); }
-            row-artist(i) => { root.row-artist(i); }
+            row-artist-part(i, j) => { root.row-artist-part(i, j); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
             action-clicked => { root.playlist-create(); }
@@ -3336,7 +3360,7 @@ export component AppWindow inherits Window {
             row-activated(i) => { root.row-activated(i); }
             row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
             row-album(i) => { root.row-album(i); }
-            row-artist(i) => { root.row-artist(i); }
+            row-artist-part(i, j) => { root.row-artist-part(i, j); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
             row-edit(i) => { root.tag-row-requested(i); }
@@ -3366,7 +3390,7 @@ export component AppWindow inherits Window {
             row-activated(i) => { root.row-activated(i); }
             row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
             row-album(i) => { root.row-album(i); }
-            row-artist(i) => { root.row-artist(i); }
+            row-artist-part(i, j) => { root.row-artist-part(i, j); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
             row-edit(i) => { root.tag-row-requested(i); }
@@ -3469,7 +3493,7 @@ export component AppWindow inherits Window {
                         row-activated(i) => { root.row-activated(i); }
                         row-menu(i, rx, ry, rh) => { root.row-menu(i, rx, ry, rh); }
                         row-album(i) => { root.row-album(i); }
-                        row-artist(i) => { root.row-artist(i); }
+                        row-artist-part(i, j) => { root.row-artist-part(i, j); }
                         row-fav(i) => { root.row-fav(i); }
                         row-add(i) => { root.row-add(i); }
                     }
@@ -4343,7 +4367,7 @@ export component AppWindow inherits Window {
                         row-activated(i) => { root.detail-row-activated(i); }
                         row-menu(i, rx, ry, rh) => { root.detail-row-menu(i, rx, ry, rh); }
                         row-album(i) => { root.detail-row-album(i); }
-                        row-artist(i) => { root.detail-row-artist(i); }
+                        row-artist-part(i, j) => { root.detail-row-artist-part(i, j); }
                         row-fav(i) => { root.detail-row-fav(i); }
                         row-add(i) => { root.detail-row-add(i); }
                         row-up(i) => { root.detail-row-up(i); }
