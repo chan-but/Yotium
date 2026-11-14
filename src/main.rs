@@ -1133,6 +1133,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
 
     let app = AppWindow::new()?;
+    // 根布局不再绑死宽高，初始尺寸在这里给（之后跟随窗口缩放/最大化）
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize::new(1120.0, 640.0)));
     // 设置先读出来：窗口创建后立刻灌进 UI，避免首帧闪一下默认值
     let cfg_close_tray = db.setting("ui.close_tray").map(|v| v != "0").unwrap_or(true);
     let cfg_opacity = db
