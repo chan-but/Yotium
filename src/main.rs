@@ -836,6 +836,9 @@ struct AppState {
     tag_batch_cancel: Option<Arc<AtomicBool>>,
     /// 标签页左栏当前展示的曲目 id
     tag_detail_id: Option<i64>,
+    /// 单曲匹配候选列表（弹层里展示、确认时取用）
+    tag_cands: Vec<TagCand>,
+    tag_cand_id: Option<i64>,
     // ---- 收听时长统计 ----
     /// 当前这次播放的历史行 id（None 表示没在记录）
     play_log_id: Option<i64>,
@@ -885,8 +888,10 @@ enum MetaEvent {
     Written(Box<Written>),
     /// 批量进度
     Batch { done: usize, total: usize, write: usize, skip: usize, cand: usize, finished: bool },
-    /// 标签页单行匹配结果：(曲目 id, 待保存内容, 状态文案)
-    TagMatch(Box<Result<(i64, PendingTag, String), String>>),
+    /// 标签页单曲匹配：候选列表（缩略图已备好），等用户自己确认
+    TagCands(Box<Result<(i64, Vec<TagCand>), String>>),
+    /// 用户确认某条候选后的待保存内容：(曲目 id, 待保存内容, 状态文案)
+    TagApplied(Box<(i64, PendingTag, String)>),
     /// 标签页批量匹配：逐首结果（只进内存，等「保存」再写盘）
     TagBatchItem(Box<(i64, PendingTag)>),
     /// 标签页批量匹配进度
@@ -1341,6 +1346,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tag_pending: std::collections::HashMap::new(),
         tag_batch_cancel: None,
         tag_detail_id: None,
+        tag_cands: Vec::new(),
+        tag_cand_id: None,
         play_log_id: None,
         play_accum_ms: 0,
         play_flushed_ms: 0,
@@ -1845,6 +1852,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let st = state.clone();
         app.on_tag_match_requested(move || {
             start_tag_match(&app2, &st);
+        });
+        // 候选列表：单击选中，双击直接确定，或选中后点「确定」
+        let app2 = app.clone_strong();
+        app.on_tag_cand_picked(move |i| {
+            app2.set_tag_cand_sel(i);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_tag_cand_activated(move |i| {
+            app2.set_tag_cand_sel(i);
+            apply_tag_cand(&app2, &st, i);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_tag_cand_confirmed(move || {
+            let sel = app2.get_tag_cand_sel();
+            apply_tag_cand(&app2, &st, sel);
+        });
+        let app2 = app.clone_strong();
+        app.on_tag_cand_cancelled(move || {
+            app2.set_tag_cand_open(false);
+            app2.set_tag_page_status("已取消，没有改动".into());
+            dlog("TAG_CANDS_CANCEL");
         });
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -5199,12 +5229,12 @@ fn open_tag_editor(app: &AppWindow, state: &Rc<RefCell<AppState>>, id: i64) {
 /// 标签页左栏：先按数据库里的标签填好，再后台读内嵌歌词与封面。
 fn load_tag_detail(app: &AppWindow, state: &Rc<RefCell<AppState>>, id: i64) {
     // 先在当前借用结束前取出需要的字段，避免 RefCell 重入
-    let (row, note) = {
+    let (row, note, pend) = {
         let s = state.borrow();
         let row = s.db.track(id);
-        let note = s
-            .tag_pending
-            .get(&id)
+        let pend = s.tag_pending.get(&id).cloned();
+        let note = pend
+            .as_ref()
             .map(|p| {
                 let mut what: Vec<&str> = Vec::new();
                 if p.title.is_some() {
@@ -5230,23 +5260,45 @@ fn load_tag_detail(app: &AppWindow, state: &Rc<RefCell<AppState>>, id: i64) {
                 format!("已匹配 {:.2} · 待写回：{} · 勾选「覆盖」才会替换封面", p.score, names)
             })
             .unwrap_or_default();
-        (row, note)
+        (row, note, pend)
     };
     let Some(t) = row else {
         clear_tag_detail(app);
         return;
     };
-    app.set_tag_d_title(t.title.clone().into());
-    app.set_tag_d_artist(t.artist.clone().into());
-    app.set_tag_d_album(t.album.clone().into());
+    // 左栏显示「匹配后待保存」的值，没有待保存项才显示磁盘上的标签
+    let p = pend.as_ref();
+    let title = p.and_then(|p| p.title.clone()).unwrap_or_else(|| t.title.clone());
+    let artist = p.and_then(|p| p.artist.clone()).unwrap_or_else(|| t.artist.clone());
+    let album = p.and_then(|p| p.album.clone()).unwrap_or_else(|| t.album.clone());
+    app.set_tag_d_title(title.into());
+    app.set_tag_d_artist(artist.into());
+    app.set_tag_d_album(album.into());
     app.set_tag_d_year(if t.year > 0 { t.year.to_string() } else { String::new() }.into());
     app.set_tag_d_track(
         if t.track_no > 0 { t.track_no.to_string() } else { String::new() }.into(),
     );
-    app.set_tag_d_lyrics("正在读取…".into());
-    app.set_tag_d_has_lyrics(false);
-    app.set_tag_d_cover(slint::Image::default());
-    app.set_tag_d_has_cover(false);
+    let pend_lyrics = p.and_then(|p| p.lyrics.clone());
+    match &pend_lyrics {
+        Some(text) => {
+            app.set_tag_d_lyrics(strip_lrc(text).into());
+            app.set_tag_d_has_lyrics(!text.trim().is_empty());
+        }
+        None => {
+            app.set_tag_d_lyrics("正在读取…".into());
+            app.set_tag_d_has_lyrics(false);
+        }
+    }
+    match p.and_then(|p| p.cover.as_deref()).and_then(|raw| image_from_bytes(raw, 320)) {
+        Some(img) => {
+            app.set_tag_d_cover(img);
+            app.set_tag_d_has_cover(true);
+        }
+        None => {
+            app.set_tag_d_cover(slint::Image::default());
+            app.set_tag_d_has_cover(false);
+        }
+    }
     app.set_tag_d_note(note.into());
 
     let tx = state.borrow().meta_tx.clone();
@@ -5862,16 +5914,28 @@ fn best_lyrics(
     cands.into_iter().max_by(|a, b| a.score.total_cmp(&b.score))
 }
 
-/// 综合匹配的最低接受分：低于它说明艺人/时长/版本对不上，宁可不匹配也不选错版本。
+/// 综合匹配的最低接受分（批量自动选最优用）：低于它说明艺人/时长/版本对不上。
 const MIN_MATCH_SCORE: f32 = 0.6;
+/// 候选列表的最低展示分：低于它连人都对不上，不放进列表。
+const CAND_MIN_SCORE: f32 = 0.45;
+/// 候选列表最多展示的条数
+const CAND_MAX: usize = 8;
 
 /// 综合匹配候选项：来自中文源或 LRCLIB，统一用 cand_score 打分。
+/// 一条候选自带它的标签项、封面与歌词；用户确认哪条就用哪条的全部内容，
+/// 封面不再另外按歌名/专辑名去别的接口搜，避免选出「不是这首歌」的封面。
 #[derive(Clone)]
 struct TagCand {
     title: String,
     artist: String,
     album: String,
+    duration: f64,
     score: f32,
+    /// 来源展示名：网易云 / QQ 音乐 / LRCLIB
+    source: String,
+    /// 这条候选自己的封面原图字节（LRCLIB 不提供封面）
+    cover: Option<Vec<u8>>,
+    cover_label: String,
     cn: Option<online::CnHit>,
     lrc: Option<online::LrcHit>,
 }
@@ -5898,15 +5962,15 @@ fn combo_pick(app: &AppWindow) -> Option<ComboPick> {
     })
 }
 
-/// 综合匹配：标题 + 艺人 + 时长 + 版本标记一起打分，选出同一个最优候选，
-/// 再把它的标签项、封面、歌词一次填好。单曲与批量都走这里；结果只进内存。
-fn match_tag_row(
+/// 从配置用到的源收集候选：中文源 + LRCLIB，同一套综合打分，按匹配度降序。
+/// 只保留 >= CAND_MIN_SCORE 的前 CAND_MAX 条。
+fn collect_cands(
     row: &db::TrackRow,
     image_src: i32,
     lyrics_src: i32,
     combo: Option<ComboPick>,
     exp_on: bool,
-) -> Result<(i64, PendingTag, String), String> {
+) -> Result<(Vec<TagCand>, Vec<String>), String> {
     let need_cn = match combo {
         Some(c) => c.tags == 0 || c.cover == 0 || c.lyrics == 0,
         None => image_src == 2 || image_src == 3 || lyrics_src >= 1,
@@ -5914,45 +5978,30 @@ fn match_tag_row(
     if need_cn && !exp_on {
         return Err("中文实验源未开启：设置 → 网络 → 中文实验源".to_string());
     }
-    let mut p = PendingTag::default();
-    let mut notes: Vec<String> = Vec::new();
-
-    // 中文源只在需要时问一次：图片/歌词/标签项任一用到就查，结果给三边共用
-    let want_cn = exp_on && need_cn;
-    let cn = if want_cn {
-        let s = online::search_cn(&row.title, &row.artist, 6);
-        for n in &s.notes {
-            notes.push(n.clone());
-        }
-        Some(s)
-    } else {
-        None
-    };
-
-    // 组合源只查配置里真正用到的源，避免白白等 LRCLIB 超时
-    let allow_cn = match combo {
-        Some(c) => c.tags == 0 || c.lyrics == 0,
-        None => lyrics_src >= 1,
-    };
+    let allow_cn = need_cn;
     let allow_lrc = match combo {
         Some(c) => c.tags == 1 || c.lyrics == 1,
         None => lyrics_src != 2,
     };
-
-    // ---- 候选池：中文源 + LRCLIB，同一套打分标准 ----
+    let mut notes: Vec<String> = Vec::new();
     let mut cands: Vec<TagCand> = Vec::new();
+
     if allow_cn {
-        if let Some(c) = &cn {
-            for (hit, sc) in cn_ranked(c, row).into_iter().take(6) {
-                cands.push(TagCand {
-                    title: hit.title.clone(),
-                    artist: hit.artist.clone(),
-                    album: hit.album.clone(),
-                    score: sc,
-                    cn: Some(hit.clone()),
-                    lrc: None,
-                });
-            }
+        let s = online::search_cn(&row.title, &row.artist, 6);
+        notes.extend(s.notes.iter().cloned());
+        for (hit, sc) in cn_ranked(&s, row) {
+            cands.push(TagCand {
+                title: hit.title.clone(),
+                artist: hit.artist.clone(),
+                album: hit.album.clone(),
+                duration: hit.duration,
+                score: sc,
+                source: hit.source.to_string(),
+                cover: None,
+                cover_label: String::new(),
+                cn: Some(hit.clone()),
+                lrc: None,
+            });
         }
     }
     if allow_lrc {
@@ -5963,7 +6012,11 @@ fn match_tag_row(
                         title: h.title.clone(),
                         artist: h.artist.clone(),
                         album: h.album.clone(),
+                        duration: h.duration,
                         score: match_score(&h, row),
+                        source: "LRCLIB".to_string(),
+                        cover: None,
+                        cover_label: String::new(),
                         cn: None,
                         lrc: Some(h),
                     });
@@ -5972,163 +6025,108 @@ fn match_tag_row(
             Err(e) => notes.push(format!("LRCLIB：{e}")),
         }
     }
+
+    cands.retain(|c| c.score >= CAND_MIN_SCORE);
     cands.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let top = cands.first().map(|c| c.score).unwrap_or(0.0);
-    let best = match cands.first().cloned().filter(|c| c.score >= MIN_MATCH_SCORE) {
-        Some(b) => b,
-        None => {
-            let why = if cands.is_empty() {
-                if notes.is_empty() {
-                    "没有找到候选".to_string()
-                } else {
-                    format!("没有找到候选（{}）", notes.join("；"))
-                }
-            } else {
-                format!("最高候选匹配度 {top:.2}，艺人/时长/版本不符，已拒绝")
-            };
-            return Err(why);
-        }
-    };
-
-    // ---- 标签项：组合源时按「标签项来源」挑候选；只带与库里不同的值 ----
-    let tag_best = match combo {
-        Some(c) if c.tags == 1 => cands
-            .iter()
-            .find(|c| c.lrc.is_some() && c.score >= MIN_MATCH_SCORE),
-        Some(_) => cands
-            .iter()
-            .find(|c| c.cn.is_some() && c.score >= MIN_MATCH_SCORE),
-        None => Some(&best),
-    };
-    if let Some(tb) = tag_best {
-        if !tb.title.trim().is_empty() && title_key(&tb.title) != title_key(&row.title) {
-            p.title = Some(tb.title.clone());
-        }
-        if !tb.artist.trim().is_empty() && norm_text(&tb.artist) != norm_text(&row.artist) {
-            p.artist = Some(tb.artist.clone());
-        }
-        if !tb.album.trim().is_empty() && norm_text(&tb.album) != norm_text(&row.album) {
-            p.album = Some(tb.album.clone());
-        }
-    }
-    p.score = best.score;
-
-    // ---- 封面：组合源按「封面来源」；否则沿用原来的图片源规则 ----
-    let (want_cn_cover, want_itunes, want_caa) = match combo {
-        Some(c) => (c.cover == 0, c.cover == 1, c.cover == 2),
-        None => (
-            image_src == 2 || image_src == 3,
-            image_src != 1 && image_src != 3,
-            image_src == 1 || image_src == 2,
-        ),
-    };
-    if want_cn_cover {
-        for c in cands.iter().filter(|c| c.score >= MIN_MATCH_SCORE) {
-            let Some(hit) = &c.cn else { continue };
-            match online::fetch_cn_cover(hit) {
-                Ok(bytes) => {
-                    p.cover = Some(bytes);
-                    p.cover_label = format!(
-                        "{} · {}",
-                        hit.source,
-                        if hit.album.is_empty() { "封面" } else { hit.album.as_str() }
-                    );
-                    break;
-                }
-                Err(e) => notes.push(format!("{}：{e}", hit.source)),
-            }
-        }
-    }
-    if p.cover.is_none() && (want_itunes || want_caa) {
-        let album_ref = if best.album.trim().is_empty() {
-            row.album.as_str()
-        } else {
-            best.album.as_str()
-        };
-        let mut covers: Vec<(online::CoverHit, Vec<u8>)> = Vec::new();
-        if want_itunes {
-            covers.extend(online::search_covers_itunes(&best.title, &best.artist, 3));
-        }
-        if want_caa {
-            if let Ok(mut more) = online::search_covers(&best.title, &best.artist, 3, false, true) {
-                covers.append(&mut more);
-            }
-        }
-        if let Some((hit, bytes)) = covers.into_iter().max_by(|(a, _), (b, _)| {
-            dice(&a.release, album_ref).total_cmp(&dice(&b.release, album_ref))
-        }) {
-            p.cover_label = hit.release;
-            p.cover = Some(bytes);
-        }
-    }
-
-    // ---- 歌词：组合源按「歌词来源」；否则按原歌词源 ----
-    let (allow_cn_lyr, allow_lrc_lyr) = match combo {
-        Some(c) => (c.lyrics == 0, c.lyrics == 1),
-        None => (allow_cn, allow_lrc),
-    };
-    for c in cands.iter().filter(|c| c.score >= MIN_MATCH_SCORE).take(4) {
-        if allow_lrc_lyr {
-            if let Some(lrc) = &c.lrc {
-                let text = lrc.synced.clone().unwrap_or_else(|| lrc.plain.clone());
-                if !text.trim().is_empty() {
-                    p.lyrics = Some(text);
-                    p.synced = lrc.synced.is_some();
-                    p.lyrics_label = format!(
-                        "LRCLIB · {}",
-                        if p.synced { "同步歌词" } else { "纯文本歌词" }
-                    );
-                    break;
-                }
-                continue;
-            }
-        }
-        if allow_cn_lyr {
-            if let Some(hit) = &c.cn {
-                match online::fetch_cn_lyrics(hit) {
-                    Ok(l) => {
-                        p.lyrics = Some(l.text);
-                        p.synced = l.synced;
-                        p.lyrics_label = format!(
-                            "{} · {}",
-                            hit.source,
-                            if l.synced { "同步歌词" } else { "纯文本歌词" }
-                        );
-                        break;
-                    }
-                    Err(e) => notes.push(format!("{}：{e}", hit.source)),
-                }
-            }
-        }
-    }
-
-    if p.title.is_none()
-        && p.artist.is_none()
-        && p.album.is_none()
-        && p.cover.is_none()
-        && p.lyrics.is_none()
-    {
+    cands.truncate(CAND_MAX);
+    if cands.is_empty() {
         let why = if notes.is_empty() {
-            "候选与当前标签一致，且没有封面或歌词".to_string()
+            "没有找到候选".to_string()
         } else {
-            format!("没有可写回的内容（{}）", notes.join("；"))
+            format!("没有找到候选（{}）", notes.join("；"))
         };
         return Err(why);
     }
+    Ok((cands, notes))
+}
 
-    let mut parts: Vec<String> = vec![format!("匹配度 {:.2}", p.score)];
-    if !best.title.trim().is_empty() {
-        parts.push(format!("{} · {}", best.artist, best.title));
+/// 并发取每条候选自己的封面（只取前 n 条）。LRCLIB 候选没有封面，保持 None。
+fn fill_covers(cands: &mut [TagCand], n: usize) {
+    let n = n.min(cands.len());
+    if n == 0 {
+        return;
     }
-    let mut tags: Vec<String> = Vec::new();
+    let hits: Vec<Option<online::CnHit>> = cands[..n].iter().map(|c| c.cn.clone()).collect();
+    let got: Vec<Option<Result<Vec<u8>, String>>> = std::thread::scope(|s| {
+        let hs: Vec<_> = hits
+            .into_iter()
+            .map(|h| s.spawn(move || h.map(|hit| online::fetch_cn_cover(&hit))))
+            .collect();
+        hs.into_iter().map(|h| h.join().ok().flatten()).collect()
+    });
+    for (i, g) in got.into_iter().enumerate() {
+        if let Some(Ok(bytes)) = g {
+            let album = if cands[i].album.trim().is_empty() {
+                "封面".to_string()
+            } else {
+                cands[i].album.clone()
+            };
+            cands[i].cover_label = format!("{} · {}", cands[i].source, album);
+            cands[i].cover = Some(bytes);
+        }
+    }
+}
+
+/// 把一条候选变成待写回内容：标签项、封面、歌词全部取自这条候选本身。
+fn cand_to_pending(row: &db::TrackRow, cand: &TagCand) -> (PendingTag, Vec<String>) {
+    let mut p = PendingTag::default();
+    let mut notes: Vec<String> = Vec::new();
+    if !cand.title.trim().is_empty() && title_key(&cand.title) != title_key(&row.title) {
+        p.title = Some(cand.title.clone());
+    }
+    if !cand.artist.trim().is_empty() && norm_text(&cand.artist) != norm_text(&row.artist) {
+        p.artist = Some(cand.artist.clone());
+    }
+    if !cand.album.trim().is_empty() && norm_text(&cand.album) != norm_text(&row.album) {
+        p.album = Some(cand.album.clone());
+    }
+    p.score = cand.score;
+    // 封面直接用这条候选自己的图，不再按歌名/专辑名另搜
+    if let Some(bytes) = &cand.cover {
+        p.cover = Some(bytes.clone());
+        p.cover_label = cand.cover_label.clone();
+    }
+    if let Some(lrc) = &cand.lrc {
+        let text = lrc.synced.clone().unwrap_or_else(|| lrc.plain.clone());
+        if !text.trim().is_empty() {
+            p.lyrics = Some(text);
+            p.synced = lrc.synced.is_some();
+            p.lyrics_label = format!(
+                "LRCLIB · {}",
+                if p.synced { "同步歌词" } else { "纯文本歌词" }
+            );
+        }
+    } else if let Some(hit) = &cand.cn {
+        match online::fetch_cn_lyrics(hit) {
+            Ok(l) => {
+                p.lyrics = Some(l.text);
+                p.synced = l.synced;
+                p.lyrics_label = format!(
+                    "{} · {}",
+                    hit.source,
+                    if l.synced { "同步歌词" } else { "纯文本歌词" }
+                );
+            }
+            Err(e) => notes.push(format!("{}：{e}", hit.source)),
+        }
+    }
+    (p, notes)
+}
+
+fn pending_note(cand: &TagCand, p: &PendingTag, notes: &[String]) -> String {
+    let mut parts: Vec<String> = vec![
+        format!("{} · {} · {}", cand.source, cand.artist, cand.title),
+        format!("匹配度 {:.2}", p.score),
+    ];
+    let mut tags: Vec<&str> = Vec::new();
     if p.title.is_some() {
-        tags.push("标题".into());
+        tags.push("标题");
     }
     if p.artist.is_some() {
-        tags.push("艺人".into());
+        tags.push("艺人");
     }
     if p.album.is_some() {
-        tags.push("专辑".into());
+        tags.push("专辑");
     }
     if !tags.is_empty() {
         parts.push(format!("标签 {}", tags.join("/")));
@@ -6142,8 +6140,43 @@ fn match_tag_row(
     if p.lyrics.is_some() {
         parts.push(p.lyrics_label.clone());
     }
+    if !notes.is_empty() {
+        parts.push(notes.join("；"));
+    }
     parts.push("未保存".to_string());
-    let note = parts.join(" · ");
+    parts.join(" · ")
+}
+
+/// 批量匹配用：取综合匹配度最高的一条候选并自动应用（不弹候选列表）。
+fn match_tag_row(
+    row: &db::TrackRow,
+    image_src: i32,
+    lyrics_src: i32,
+    combo: Option<ComboPick>,
+    exp_on: bool,
+) -> Result<(i64, PendingTag, String), String> {
+    let (mut cands, _notes) = collect_cands(row, image_src, lyrics_src, combo, exp_on)?;
+    let top = cands[0].score;
+    if top < MIN_MATCH_SCORE {
+        return Err(format!("最高候选匹配度 {top:.2}，艺人/时长/版本不符，已拒绝"));
+    }
+    fill_covers(&mut cands, 1);
+    let best = cands[0].clone();
+    let (p, notes) = cand_to_pending(row, &best);
+    if p.title.is_none()
+        && p.artist.is_none()
+        && p.album.is_none()
+        && p.cover.is_none()
+        && p.lyrics.is_none()
+    {
+        let why = if notes.is_empty() {
+            "候选与当前标签一致，且没有封面或歌词".to_string()
+        } else {
+            format!("候选与当前标签一致，且没有可写回内容（{}）", notes.join("；"))
+        };
+        return Err(why);
+    }
+    let note = pending_note(&best, &p, &notes);
     Ok((row.id, p, note))
 }
 
@@ -6164,14 +6197,50 @@ fn start_tag_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let combo = combo_pick(app);
     let exp_on = app.get_cfg_exp_source();
     app.set_tag_page_busy(true);
-    app.set_tag_page_status("正在匹配…".into());
+    app.set_tag_page_status("正在匹配，稍后从候选里选一条…".into());
     let tx = state.borrow().meta_tx.clone();
     dlog(&format!(
         "TAG_MATCH_START id={id} img={image_src} lrc={lyrics_src} combo={combo:?} exp={exp_on}"
     ));
     std::thread::spawn(move || {
-        let res = match_tag_row(&row, image_src, lyrics_src, combo, exp_on);
-        let _ = tx.send(MetaEvent::TagMatch(Box::new(res)));
+        // 单曲匹配不再自动拍板：把候选连同各自的封面交给用户自己选
+        let res = collect_cands(&row, image_src, lyrics_src, combo, exp_on).map(
+            |(mut cands, _notes)| {
+                fill_covers(&mut cands, CAND_MAX);
+                (id, cands)
+            },
+        );
+        let _ = tx.send(MetaEvent::TagCands(Box::new(res)));
+    });
+}
+
+/// 用户确认某条候选：标签项、封面、歌词都取自这条候选，只进内存。
+fn apply_tag_cand(app: &AppWindow, state: &Rc<RefCell<AppState>>, sel: i32) {
+    let (id, cand) = {
+        let s = state.borrow();
+        let Some(id) = s.tag_cand_id else { return };
+        let Some(c) = s.tag_cands.get(sel.max(0) as usize).cloned() else {
+            app.set_tag_page_status("这条候选已失效，重新匹配一次".into());
+            return;
+        };
+        (id, c)
+    };
+    let Some(row) = ({ state.borrow().db.track(id) }) else {
+        app.set_tag_page_status("曲目已不在曲库".into());
+        return;
+    };
+    app.set_tag_cand_open(false);
+    app.set_tag_page_busy(true);
+    app.set_tag_page_status("正在应用所选候选…".into());
+    dlog(&format!(
+        "TAG_CAND_APPLY id={id} sel={sel} source={} title={} artist={} score={:.3}",
+        cand.source, cand.title, cand.artist, cand.score
+    ));
+    let tx = state.borrow().meta_tx.clone();
+    std::thread::spawn(move || {
+        let (p, notes) = cand_to_pending(&row, &cand);
+        let note = pending_note(&cand, &p, &notes);
+        let _ = tx.send(MetaEvent::TagApplied(Box::new((id, p, note))));
     });
 }
 
@@ -6479,27 +6548,39 @@ fn handle_meta(app: &AppWindow, state: &Rc<RefCell<AppState>>, ev: MetaEvent) {
                 if state.borrow().tag_detail_id != Some(id) {
                     return;
                 }
+                // 有匹配待写回时以内存里的匹配结果为准，别被磁盘上的旧歌词/封面盖掉
+                let (pend_lyrics, pend_cover) = {
+                    let s = state.borrow();
+                    match s.tag_pending.get(&id) {
+                        Some(p) => (p.lyrics.is_some(), p.cover.is_some()),
+                        None => (false, false),
+                    }
+                };
                 let has = m.lyrics.as_deref().is_some_and(|s| !s.trim().is_empty());
-                app.set_tag_d_lyrics(if has {
-                    strip_lrc(m.lyrics.as_deref().unwrap_or("")).into()
-                } else {
-                    "".into()
-                });
-                app.set_tag_d_has_lyrics(has);
-                if let Some(raw) = &m.cover {
-                    match image_from_bytes(raw, 320) {
-                        Some(img) => {
-                            app.set_tag_d_cover(img);
-                            app.set_tag_d_has_cover(true);
-                        }
-                        None => {
-                            app.set_tag_d_cover(slint::Image::default());
-                            app.set_tag_d_has_cover(false);
+                if !pend_lyrics {
+                    app.set_tag_d_lyrics(if has {
+                        strip_lrc(m.lyrics.as_deref().unwrap_or("")).into()
+                    } else {
+                        "".into()
+                    });
+                    app.set_tag_d_has_lyrics(has);
+                }
+                if !pend_cover {
+                    if let Some(raw) = &m.cover {
+                        match image_from_bytes(raw, 320) {
+                            Some(img) => {
+                                app.set_tag_d_cover(img);
+                                app.set_tag_d_has_cover(true);
+                            }
+                            None => {
+                                app.set_tag_d_cover(slint::Image::default());
+                                app.set_tag_d_has_cover(false);
+                            }
                         }
                     }
                 }
                 dlog(&format!(
-                    "TAG_DETAIL id={id} lyrics={} cover={}",
+                    "TAG_DETAIL id={id} lyrics={} cover={} pend_lyrics={pend_lyrics} pend_cover={pend_cover}",
                     has,
                     m.cover.is_some()
                 ));
@@ -6726,27 +6807,75 @@ fn handle_meta(app: &AppWindow, state: &Rc<RefCell<AppState>>, ev: MetaEvent) {
                 ));
             }
         }
-        MetaEvent::TagMatch(payload) => {
+        MetaEvent::TagCands(payload) => {
             app.set_tag_page_busy(false);
             match *payload {
-                Ok((id, p, note)) => {
-                    let n = {
+                Ok((id, cands)) => {
+                    let items: Vec<CandItem> = cands
+                        .iter()
+                        .map(|c| CandItem {
+                            title: c.title.clone().into(),
+                            artist: c.artist.clone().into(),
+                            album: c.album.clone().into(),
+                            duration: if c.duration > 0.0 {
+                                fmt_time(c.duration).into()
+                            } else {
+                                "".into()
+                            },
+                            score: format!("{:.0}%", c.score * 100.0).into(),
+                            score_value: c.score,
+                            source: c.source.clone().into(),
+                            cover: c
+                                .cover
+                                .as_deref()
+                                .and_then(|raw| image_from_bytes(raw, 48))
+                                .unwrap_or_default(),
+                            has_cover: c.cover.is_some(),
+                        })
+                        .collect();
+                    let n = items.len();
+                    app.set_tag_cands(ModelRc::from(Rc::new(VecModel::from(items))));
+                    app.set_tag_cand_sel(if n == 0 { -1 } else { 0 });
+                    app.set_tag_cand_open(n > 0);
+                    app.set_tag_page_status(
+                        format!("{n} 条候选 · 选一条后点「确定」").into(),
+                    );
+                    let top: Vec<String> = cands
+                        .iter()
+                        .take(3)
+                        .map(|c| {
+                            format!(
+                                "{}|{}|{}|{:.2}|{}",
+                                c.source, c.title, c.artist, c.score, c.cover.is_some()
+                            )
+                        })
+                        .collect();
+                    {
                         let mut s = state.borrow_mut();
-                        s.tag_pending.insert(id, p);
-                        s.tag_pending.len()
-                    };
-                    app.set_tag_pending(n as i32);
-                    app.set_tag_page_status(note.clone().into());
-                    dlog(&format!("TAG_MATCH id={id} pending={n} note={note}"));
-                    // 左栏正在看这首：同步「待写回」提示
-                    if state.borrow().tag_detail_id == Some(id) {
-                        load_tag_detail(app, state, id);
+                        s.tag_cands = cands;
+                        s.tag_cand_id = Some(id);
                     }
+                    dlog(&format!("TAG_CANDS id={id} n={n} top={}", top.join(" ; ")));
                 }
                 Err(e) => {
                     app.set_tag_page_status(e.clone().into());
                     dlog(&format!("TAG_MATCH_FAIL err={e}"));
                 }
+            }
+        }
+        MetaEvent::TagApplied(payload) => {
+            app.set_tag_page_busy(false);
+            let (id, p, note) = *payload;
+            let n = {
+                let mut s = state.borrow_mut();
+                s.tag_pending.insert(id, p);
+                s.tag_pending.len()
+            };
+            app.set_tag_pending(n as i32);
+            app.set_tag_page_status(note.clone().into());
+            dlog(&format!("TAG_APPLIED id={id} pending={n} note={note}"));
+            if state.borrow().tag_detail_id == Some(id) {
+                load_tag_detail(app, state, id);
             }
         }
         MetaEvent::TagBatchItem(payload) => {

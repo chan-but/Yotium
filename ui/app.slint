@@ -24,6 +24,19 @@ export struct ExclItem {
     path: string,
 }
 
+/// 单曲匹配候选：标签项、封面、歌词都取自这一条候选本身
+export struct CandItem {
+    title: string,
+    artist: string,
+    album: string,
+    duration: string,
+    score: string,
+    score-value: float,
+    source: string,
+    cover: image,
+    has-cover: bool,
+}
+
 export struct LrcPickItem {
     title: string,
     artist: string,
@@ -1308,6 +1321,11 @@ component TagPage inherits Rectangle {
     /// 封面右下角「覆盖」：勾选并保存后才写回封面
     in-out property <bool> cover-overwrite: false;
 
+    /// 单曲匹配候选列表：匹配完成后弹出，由用户自己选一条
+    in property <[CandItem]> cand-items;
+    in-out property <bool> cand-open: false;
+    in-out property <int> cand-sel: -1;
+
     // 右栏排序
     in property <[string]> sort-labels: [];
     in property <int> sort-index: 0;
@@ -1328,6 +1346,11 @@ component TagPage inherits Rectangle {
     callback row-picked(int);
     callback sort-changed(int);
     callback sort-dir-toggled();
+    /// 候选列表：单击选中 / 双击直接确定 / 确定 / 取消
+    callback cand-picked(int);
+    callback cand-activated(int);
+    callback cand-confirmed();
+    callback cand-cancelled();
 
     in-out property <bool> img-menu-open: false;
     in-out property <bool> lyr-menu-open: false;
@@ -1928,6 +1951,188 @@ component TagPage inherits Rectangle {
         picked(i) => {
             root.clyr-menu-open = false;
             root.combo-lyrics-picked(i);
+        }
+    }
+
+    // ---------- 单曲匹配候选：匹配完成后由用户自己选一条，不替用户拍板 ----------
+    if root.cand-open : Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        z: 200;
+        background: #05050ac9;
+
+        TouchArea { clicked => { } }
+
+        cand-card := Rectangle {
+            width: min(parent.width - 96px, 880px);
+            height: min(parent.height - 96px, 540px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 14px;
+            background: #17161f;
+            border-width: 1px;
+            border-color: #ffffff1f;
+            clip: true;
+
+            VerticalLayout {
+                padding-left: 18px;
+                padding-right: 18px;
+                padding-top: 16px;
+                padding-bottom: 14px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    height: 26px;
+                    spacing: 10px;
+                    Text {
+                        text: "选择匹配结果";
+                        color: #f0f0f5;
+                        font-size: 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.cand-items.length + " 条候选 · 按匹配度排序";
+                        color: #7a7a92;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    Text {
+                        text: "双击某一行可直接确定";
+                        color: #5a5a70;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // 列头
+                Rectangle {
+                    height: 22px;
+                    background: transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 10px;
+                        Rectangle { width: 36px; height: 1px; background: transparent; }
+                        Text { horizontal-stretch: 1; text: "标题"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                        Text { width: 132px; text: "艺人"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                        Text { width: 132px; text: "专辑"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                        Text { width: 50px; text: "时长"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                        Text { width: 62px; text: "匹配度"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                        Text { width: 72px; text: "来源"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: transparent;
+
+                    cand-view := Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: self.width;
+                        content-height: Math.max(self.height, root.cand-items.length * 52px + 4px);
+
+                        for item[i] in root.cand-items : Rectangle {
+                            y: i * 52px;
+                            width: cand-view.width;
+                            height: 48px;
+                            border-radius: 8px;
+                            background: root.cand-sel == i ? #8b7cff2e : (cand-hover.has-hover ? #ffffff0d : transparent);
+                            border-width: 1px;
+                            border-color: root.cand-sel == i ? #8b7cff66 : transparent;
+
+                            cand-hover := TouchArea {
+                                clicked => {
+                                    root.cand-sel = i;
+                                    root.cand-picked(i);
+                                }
+                                double-clicked => {
+                                    root.cand-sel = i;
+                                    root.cand-activated(i);
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 36px;
+                                    height: 36px;
+                                    border-radius: 6px;
+                                    background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                                    clip: true;
+                                    if item.has-cover : Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: item.cover;
+                                        image-fit: cover;
+                                    }
+                                    if !item.has-cover : Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: "无";
+                                        color: #5a5a70;
+                                        font-size: 10px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text { horizontal-stretch: 1; text: item.title; color: #f0f0f5; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                                Text { width: 132px; text: item.artist; color: #b8b8c8; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                Text { width: 132px; text: item.album; color: #7a7a92; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                Text { width: 50px; text: item.duration; color: #6a6a80; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                                Text {
+                                    width: 62px;
+                                    text: item.score;
+                                    color: item.score-value >= 0.8 ? #7bd88f : (item.score-value >= 0.6 ? #ffcc80 : #9a9ab0);
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    horizontal-alignment: end;
+                                    vertical-alignment: center;
+                                }
+                                Text { width: 72px; text: item.source; color: #8f8fa8; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; overflow: elide; }
+                            }
+                        }
+                    }
+                    if root.cand-items.length == 0 : Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "没有候选";
+                        color: #5a5a70;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 30px;
+                    spacing: 8px;
+                    Text {
+                        text: "标签项、封面、歌词都取自你选中的这条候选；确定后只进内存";
+                        color: #6a6a80;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    Capsule {
+                        label: "取消";
+                        can-click: true;
+                        clicked => { root.cand-cancelled(); }
+                    }
+                    Capsule {
+                        label: "确定";
+                        primary: true;
+                        can-click: root.cand-sel >= 0;
+                        clicked => { root.cand-confirmed(); }
+                    }
+                }
+            }
         }
     }
 }
@@ -3788,6 +3993,10 @@ export component AppWindow inherits Window {
     in-out property <string> tag-d-note: "";
     /// 封面右下角「覆盖」：勾选并点保存后才覆盖当前封面
     in-out property <bool> tag-cover-overwrite: false;
+    /// 单曲匹配候选弹层：候选列表、是否打开、当前选中行
+    in-out property <[CandItem]> tag-cands;
+    in-out property <bool> tag-cand-open: false;
+    in-out property <int> tag-cand-sel: -1;
 
     callback tag-image-source-changed(int);
     callback tag-lyrics-source-changed(int);
@@ -3795,6 +4004,10 @@ export component AppWindow inherits Window {
     callback tag-combo-cover-changed(int);
     callback tag-combo-lyrics-changed(int);
     callback tag-match-requested();
+    callback tag-cand-picked(int);
+    callback tag-cand-activated(int);
+    callback tag-cand-confirmed();
+    callback tag-cand-cancelled();
     callback tag-save-requested();
     /// 左栏歌词行「编辑」：进入歌词编辑页
     callback tag-lyrics-edit-requested();
@@ -4149,6 +4362,13 @@ export component AppWindow inherits Window {
             d-has-cover: root.tag-d-has-cover;
             d-note: root.tag-d-note;
             cover-overwrite <=> root.tag-cover-overwrite;
+            cand-items: root.tag-cands;
+            cand-open <=> root.tag-cand-open;
+            cand-sel <=> root.tag-cand-sel;
+            cand-picked(i) => { root.tag-cand-picked(i); }
+            cand-activated(i) => { root.tag-cand-activated(i); }
+            cand-confirmed => { root.tag-cand-confirmed(); }
+            cand-cancelled => { root.tag-cand-cancelled(); }
             sort-labels: root.sort-labels;
             sort-index: root.sort-index;
             sort-desc: root.sort-desc;
