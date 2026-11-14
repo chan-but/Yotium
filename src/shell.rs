@@ -178,6 +178,20 @@ extern "system" {
 #[link(name = "shell32")]
 extern "system" {
     fn Shell_NotifyIconW(msg: DWORD, data: *const NOTIFYICONDATAW) -> BOOL;
+    fn ILCreateFromPathW(path: *const u16) -> *mut std::ffi::c_void;
+    fn ILFree(pidl: *mut std::ffi::c_void);
+    fn SHOpenFolderAndSelectItems(
+        pidl: *const std::ffi::c_void,
+        cidl: u32,
+        apidl: *const *const std::ffi::c_void,
+        flags: u32,
+    ) -> i32;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(reserved: *mut std::ffi::c_void, coinit: u32) -> i32;
+    fn CoUninitialize();
 }
 
 #[link(name = "kernel32")]
@@ -658,6 +672,33 @@ pub fn activate_main() -> bool {
             }
         }
         ok
+    }
+}
+
+/// 在资源管理器里选中该文件（而不是打开它的上级目录）。
+///
+/// 不能用 `explorer.exe /select,<path>`：路径带空格时 Rust 会给整个参数加引号，
+/// explorer 的解析器会把 `/select,` 和路径拆开，最后退化成打开「文档」目录。
+/// 这里走 Shell API：文件路径 → PIDL，再交给 SHOpenFolderAndSelectItems 选中。
+pub fn reveal_in_explorer(path: &str) -> bool {
+    unsafe {
+        // S_OK=0、S_FALSE=1 都表示本次调用持有 COM；RPC_E_CHANGED_MODE(<0) 表示别人已用别的套间初始化过
+        let hr_init = CoInitializeEx(std::ptr::null_mut(), 0x2 /* COINIT_APARTMENTTHREADED */);
+        let w = wide(path);
+        let pidl = ILCreateFromPathW(w.as_ptr());
+        if pidl.is_null() {
+            if hr_init >= 0 {
+                CoUninitialize();
+            }
+            return false;
+        }
+        // cidl=0 + apidl=null：表示「选中 pidl 本身」，文件夹与文件都适用
+        let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+        ILFree(pidl);
+        if hr_init >= 0 {
+            CoUninitialize();
+        }
+        hr == 0
     }
 }
 

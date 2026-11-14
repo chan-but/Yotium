@@ -4688,14 +4688,10 @@ fn locate_track_file(app: &AppWindow, state: &Rc<RefCell<AppState>>, id: i64) {
         flash_status(app, "文件不存在，可能已被移动");
         return;
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{}", t.path))
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+    if crate::shell::reveal_in_explorer(&t.path) {
+        flash_status(app, "已在资源管理器中定位到文件");
+    } else {
+        flash_status(app, "无法在资源管理器中定位该文件");
     }
     dlog(&format!("LOCATE_FILE track={id} path={}", t.path));
 }
