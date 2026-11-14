@@ -1038,8 +1038,6 @@ component BrowsePage inherits Rectangle {
     in-out property <string> search-text: "";
     callback search-edited(string);
     callback search-submit(string);
-    /// 定位到当前播放项（由根节点按页面类型落到正确对象）
-    callback locate-clicked();
 
     opacity: active ? 1.0 : 0.0;
     visible: active;
@@ -1083,7 +1081,7 @@ component BrowsePage inherits Rectangle {
                 }
             }
             Rectangle { horizontal-stretch: 1; background: transparent; }
-            // 列表跳转三键：到顶 / 到底 / 定位当前播放
+            // 列表跳转两键：到顶 / 到底（定位当前播放统一走右上角窗口按钮）
             HorizontalLayout {
                 spacing: 4px;
                 JumpBtn {
@@ -1093,10 +1091,6 @@ component BrowsePage inherits Rectangle {
                 JumpBtn {
                     icon: "M4 20h16M12 4v11M6 9l6 6 6-6";
                     clicked => { root.scroll-y = -row_list.max-scroll; }
-                }
-                JumpBtn {
-                    icon: "M12 3v3M12 18v3M3 12h3M18 12h3M12 15a3 3 0 100-6 3 3 0 000 6";
-                    clicked => { root.locate-clicked(); }
                 }
             }
             if root.show-search : Rectangle {
@@ -3262,7 +3256,6 @@ export component AppWindow inherits Window {
             start: root.rows-start;
             total: root.route == 0 ? root.rows-total : 0;
             scroll-y <=> root.scroll-library;
-            locate-clicked => { root.locate-requested(); }
             sel-index: root.list-sel;
             row-clicked(i) => { root.row-clicked(i); }
             row-selected(i) => { root.row-selected(i); }
@@ -3299,7 +3292,6 @@ export component AppWindow inherits Window {
             start: root.rows-start;
             total: root.route == 1 ? root.rows-total : 0;
             scroll-y <=> root.scroll-albums;
-            locate-clicked => { root.locate-requested(); }
             sel-index: root.list-sel;
             row-clicked(i) => { root.row-clicked(i); }
             row-selected(i) => { root.row-selected(i); }
@@ -3326,7 +3318,6 @@ export component AppWindow inherits Window {
             start: root.rows-start;
             total: root.route == 2 ? root.rows-total : 0;
             scroll-y <=> root.scroll-artists;
-            locate-clicked => { root.locate-requested(); }
             sel-index: root.list-sel;
             row-clicked(i) => { root.row-clicked(i); }
             row-selected(i) => { root.row-selected(i); }
@@ -3354,7 +3345,6 @@ export component AppWindow inherits Window {
             start: root.rows-start;
             total: root.route == 3 ? root.rows-total : 0;
             scroll-y <=> root.scroll-playlists;
-            locate-clicked => { root.locate-requested(); }
             sel-index: root.list-sel;
             row-clicked(i) => { root.row-clicked(i); }
             row-selected(i) => { root.row-selected(i); }
@@ -3383,7 +3373,6 @@ export component AppWindow inherits Window {
             start: root.rows-start;
             total: root.route == 4 ? root.rows-total : 0;
             scroll-y <=> root.scroll-favorites;
-            locate-clicked => { root.locate-requested(); }
             sel-index: root.list-sel;
             row-clicked(i) => { root.row-clicked(i); }
             row-selected(i) => { root.row-selected(i); }
@@ -3413,7 +3402,6 @@ export component AppWindow inherits Window {
             start: root.rows-start;
             total: root.route == 9 ? root.rows-total : 0;
             scroll-y <=> root.scroll-recents;
-            locate-clicked => { root.locate-requested(); }
             sel-index: root.list-sel;
             row-clicked(i) => { root.row-clicked(i); }
             row-selected(i) => { root.row-selected(i); }

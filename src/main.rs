@@ -3745,11 +3745,11 @@ fn locate_current(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     };
     // 行高：曲目 56px、专辑/艺人卡片 76px（双列）；留一行余量
     let row_h = if route == 1 || route == 2 { 76.0 } else { 56.0 };
-    // 夹到列表真实末尾：视口 = 窗口高 - 顶栏 56 - 底栏 88 - 页头（18 + 36 + 8 + 26 + 8）。
+    // 夹到列表真实末尾：视口 = 窗口高 - 顶栏 56 - 底栏 102 - 页头（18 + 36 + 8 + 26 + 8）。
     // 越界会把窗口外的缓冲行顶进视野，看起来就像「停在缓冲区」。
     let scale = app.window().scale_factor();
     let win_h = app.window().size().height as f32 / scale;
-    let viewport = (win_h - 56.0 - 88.0 - 96.0).max(120.0);
+    let viewport = (win_h - 56.0 - 102.0 - 96.0).max(120.0);
     let total = if route == 8 {
         state.borrow().detail.total
     } else {
@@ -3774,6 +3774,13 @@ fn locate_current(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         8 => app.set_scroll_detail(y),
         9 => app.set_scroll_recents(y),
         _ => {}
+    }
+    // 跳过去之后把目标行选中：只滚动不选中时，行没有描边/底色，看不出落在哪一项
+    if route == 8 {
+        app.set_detail_sel(i as i32);
+    } else {
+        app.set_list_sel(i as i32);
+        app.set_detail_sel(-1);
     }
     dlog(&format!("LOCATE route={route} index={i} track={cur} y={y:.0}"));
     flash_status(app, &format!("已定位到《{title}》"));
@@ -6020,6 +6027,9 @@ fn nav_to(app: &AppWindow, state: &Rc<RefCell<AppState>>, route: i32) {
     if s.nav_phase == 0 && app.get_route() == route {
         return;
     }
+    // 换页时清掉上一页的行选中，避免高亮错落到新页面的同下标行上
+    app.set_list_sel(-1);
+    app.set_detail_sel(-1);
     s.nav_pending = Some(route);
     if s.nav_phase == 0 {
         s.nav_phase = 1;
