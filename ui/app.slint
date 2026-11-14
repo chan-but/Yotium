@@ -18,12 +18,6 @@ export struct RowItem {
     mtime-text: string,
 }
 
-/// 设置页「排除名单」一行：文件名 + 完整路径
-export struct ExclItem {
-    name: string,
-    path: string,
-}
-
 /// 单曲匹配候选：标签项、封面、歌词都取自这一条候选本身
 export struct CandItem {
     title: string,
@@ -3983,20 +3977,23 @@ export component AppWindow inherits Window {
     in-out property <bool> cfg-exp-source: false;
     in-out property <bool> cfg-tag-backup: true;
     in-out property <bool> cfg-close-tray: true;
+    /// 启动后自动播放上次的曲目
+    in-out property <bool> cfg-autoplay: false;
+    /// 当前数据目录（库文件与封面缓存所在位置）
+    in-out property <string> cfg-data-dir: "";
     in-out property <float> cfg-opacity: 1.0;
     /// 0 暗紫（默认）1 纯黑
     in-out property <int> cfg-theme: 0;
     /// 计入「听完」的收听进度百分比：80 / 85 / 90 / 95 / 100
     in-out property <int> cfg-stat-pct: 90;
     in-out property <[string]> lib-roots;
-    /// 已从曲库移除、扫描时被跳过的曲目（撤销后重扫会重新入库）
-    in-out property <[ExclItem]> excl-items;
     in-out property <string> about-text: "";
     in-out property <string> hotkey-text: "Ctrl+Alt+Space 播放/暂停 · Ctrl+Alt+←/→ 上/下一首 · Ctrl+Alt+Y 显示窗口";
     callback settings-add-root();
     callback settings-remove-root(int);
     callback settings-rescan();
-    callback settings-revoke-excl(int);
+    /// 选择新的数据目录（复制现有库后需重启生效）
+    callback settings-pick-data-dir();
     callback settings-toggle(string);
     callback settings-theme(int);
     callback settings-opacity(float);
@@ -5072,7 +5069,7 @@ export component AppWindow inherits Window {
                             spacing: 6px;
 
                             HorizontalLayout {
-                                height: 26px;
+                                height: 28px;
                                 spacing: 10px;
                                 Text {
                                     text: "曲库目录";
@@ -5092,7 +5089,7 @@ export component AppWindow inherits Window {
                             }
 
                             for p[i] in root.lib-roots : Rectangle {
-                                height: 24px;
+                                height: 28px;
                                 border-radius: 6px;
                                 background: #0e0e14;
 
@@ -5115,78 +5112,47 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // ---- 排除名单 ----
+                    // ---- 数据目录 ----
                     Rectangle {
-                        height: excl_col.preferred-height + 36px;
+                        height: 92px;
                         border-radius: 12px;
                         background: #12121a;
                         border-width: 1px;
                         border-color: #ffffff12;
 
-                        excl_col := VerticalLayout {
+                        VerticalLayout {
                             x: 16px;
                             y: 12px;
                             width: parent.width - 32px;
                             spacing: 6px;
 
                             HorizontalLayout {
-                                height: 26px;
-                                spacing: 10px;
+                                height: 28px;
+                                spacing: 8px;
+                                Text { text: "数据目录"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
                                 Text {
-                                    text: "排除名单";
-                                    color: #dcdce8;
-                                    font-size: 13px;
-                                    vertical-alignment: center;
-                                }
-                                Text {
-                                    text: root.excl-items.length == 0 ? "没有排除项" : root.excl-items.length + " 首";
+                                    text: root.cfg-data-dir;
                                     color: #6a6a80;
                                     font-size: 11px;
                                     vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                    wrap: no-wrap;
                                 }
-                                Rectangle { horizontal-stretch: 1; background: transparent; }
-                                Text {
-                                    text: "从曲库移除过的曲目，扫描时会被跳过";
-                                    color: #5a5a70;
-                                    font-size: 11px;
-                                    vertical-alignment: center;
-                                }
+                                Capsule { label: "更改目录"; clicked => { root.settings-pick-data-dir(); } }
                             }
-
-                            for e[i] in root.excl-items : Rectangle {
-                                height: 30px;
-                                border-radius: 6px;
-                                background: #0e0e14;
-
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 6px;
-                                    spacing: 8px;
-                                    Text {
-                                        text: e.name;
-                                        color: #dcdce8;
-                                        font-size: 12px;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        width: 240px;
-                                    }
-                                    Text {
-                                        text: e.path;
-                                        color: #6a6a80;
-                                        font-size: 11px;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        horizontal-stretch: 1;
-                                    }
-                                    Capsule { label: "撤销"; clicked => { root.settings-revoke-excl(i); } }
-                                }
+                            Text {
+                                text: "曲库数据库与封面缓存存放位置，默认在 D 盘；更换目录会复制现有数据，重启后生效";
+                                color: #5f5f74;
+                                font-size: 10px;
+                                wrap: word-wrap;
                             }
                         }
                     }
 
                     // ---- 在线源 ----
                     Rectangle {
-                        height: 238px;
+                        height: 250px;
                         border-radius: 12px;
                         background: #12121a;
                         border-width: 1px;
@@ -5199,7 +5165,7 @@ export component AppWindow inherits Window {
                             spacing: 4px;
 
                             HorizontalLayout {
-                                height: 26px;
+                                height: 28px;
                                 spacing: 10px;
                                 Text { text: "在线歌词与封面源"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -5207,7 +5173,7 @@ export component AppWindow inherits Window {
                             }
                             // 标签匹配源：默认「自动」，用户不用配
                             HorizontalLayout {
-                                height: 26px;
+                                height: 28px;
                                 spacing: 8px;
                                 Text { text: "标签匹配源"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -5234,7 +5200,7 @@ export component AppWindow inherits Window {
                                 wrap: word-wrap;
                             }
                             HorizontalLayout {
-                                height: 26px;
+                                height: 28px;
                                 spacing: 8px;
                                 Text { text: "LRCLIB 歌词（默认开）"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -5245,7 +5211,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             HorizontalLayout {
-                                height: 26px;
+                                height: 28px;
                                 spacing: 8px;
                                 Text { text: "iTunes Search 封面兜底（默认开）"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -5256,7 +5222,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             HorizontalLayout {
-                                height: 26px;
+                                height: 28px;
                                 spacing: 8px;
                                 Text { text: "Cover Art Archive 封面（默认开）"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -5267,7 +5233,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             HorizontalLayout {
-                                height: 26px;
+                                height: 28px;
                                 spacing: 8px;
                                 Text { text: "中文实验源（网易云 / QQ 音乐，默认开）"; color: #7a7a90; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -5329,7 +5295,7 @@ export component AppWindow inherits Window {
                             spacing: 6px;
 
                             HorizontalLayout {
-                                height: 26px;
+                                height: 28px;
                                 spacing: 8px;
                                 Text { text: "主题"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -5337,7 +5303,7 @@ export component AppWindow inherits Window {
                                 Capsule { label: "纯黑"; active: root.cfg-theme == 1; clicked => { root.settings-theme(1); } }
                             }
                             HorizontalLayout {
-                                height: 26px;
+                                height: 28px;
                                 spacing: 8px;
                                 Text { text: "窗口不透明度"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -5378,7 +5344,7 @@ export component AppWindow inherits Window {
                             spacing: 6px;
 
                             HorizontalLayout {
-                                height: 26px;
+                                height: 28px;
                                 spacing: 8px;
                                 Text { text: "计入统计的收听进度"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -5400,7 +5366,7 @@ export component AppWindow inherits Window {
 
                     // ---- 窗口与托盘 ----
                     Rectangle {
-                        height: 86px;
+                        height: 120px;
                         border-radius: 12px;
                         background: #12121a;
                         border-width: 1px;
@@ -5413,7 +5379,7 @@ export component AppWindow inherits Window {
                             spacing: 6px;
 
                             HorizontalLayout {
-                                height: 26px;
+                                height: 28px;
                                 spacing: 8px;
                                 Text { text: "关闭主窗口时"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -5426,6 +5392,17 @@ export component AppWindow inherits Window {
                                     label: "直接退出";
                                     active: !root.cfg-close-tray;
                                     clicked => { root.settings-close-mode(false); }
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 28px;
+                                spacing: 8px;
+                                Text { text: "启动后自动播放"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Capsule {
+                                    label: root.cfg-autoplay ? "已开启" : "已关闭";
+                                    active: root.cfg-autoplay;
+                                    clicked => { root.settings-toggle("autoplay"); }
                                 }
                             }
                             Text {

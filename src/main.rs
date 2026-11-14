@@ -735,6 +735,8 @@ enum AudioEvent {
 struct AppState {
     db: Arc<Db>,
     covers: Arc<covers::CoverCache>,
+    /// 当前数据目录（library.db 与 covers 所在位置）
+    data_dir: PathBuf,
     engine: Option<audio::Engine>,
     lib_rx: Option<Receiver<library::LibEvent>>,
     audio_rx: Receiver<AudioEvent>,
@@ -1152,16 +1154,108 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
     (to(r1), to(g1), to(b1))
 }
 
+/// 数据目录的指针文件：固定在系统盘 APPDATA，库本身默认放 D 盘。
+fn data_dir_pointer() -> PathBuf {
+    appdata_dir().join("data-dir.txt")
+}
+
+fn appdata_dir() -> PathBuf {
+    std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("Yotium")
+}
+
+/// 默认数据目录：优先 D 盘（不占系统盘），没有 D 盘才退回 APPDATA。
+fn default_data_dir() -> PathBuf {
+    if PathBuf::from("D:\\").exists() {
+        PathBuf::from("D:\\Yotium")
+    } else {
+        appdata_dir().join("data")
+    }
+}
+
 fn data_dir(args: &[String]) -> PathBuf {
     if let Some(pos) = args.iter().position(|a| a == "--data") {
         if let Some(d) = args.get(pos + 1) {
             return PathBuf::from(d);
         }
     }
-    std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("Yotium")
+    if let Ok(s) = std::fs::read_to_string(data_dir_pointer()) {
+        let s = s.trim();
+        if !s.is_empty() {
+            return PathBuf::from(s);
+        }
+    }
+    default_data_dir()
+}
+
+fn state_data_dir(state: &Rc<RefCell<AppState>>) -> PathBuf {
+    state.borrow().data_dir.clone()
+}
+
+/// 旧版本把库放在 APPDATA（系统盘）。首次升级到「默认 D 盘」时把库与封面缓存搬过去，
+/// 已经用 `--data` 或手动设置过目录的则不动。
+fn migrate_legacy_data_dir(args: &[String], dir: &std::path::Path) {
+    if args.iter().any(|a| a == "--data") || data_dir_pointer().exists() {
+        return;
+    }
+    let legacy = appdata_dir();
+    if !legacy.join("library.db").is_file() || dir == legacy {
+        return;
+    }
+    match move_data_dir(&legacy, dir) {
+        Ok(()) => dlog(&format!("DATA_DIR_MIGRATE {} -> {}", legacy.display(), dir.display())),
+        Err(e) => dlog(&format!("DATA_DIR_MIGRATE_FAIL {e}")),
+    }
+}
+
+fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// 更换数据目录：建目录 → 复制现有 library.db 与封面缓存 → 写指针文件（重启生效）。
+fn move_data_dir(cur: &std::path::Path, new_dir: &std::path::Path) -> Result<(), String> {
+    if cur == new_dir {
+        return Ok(());
+    }
+    std::fs::create_dir_all(new_dir).map_err(|e| format!("创建目录失败：{e}"))?;
+    let src_db = cur.join("library.db");
+    let dst_db = new_dir.join("library.db");
+    if src_db.exists() && !dst_db.exists() {
+        std::fs::copy(&src_db, &dst_db).map_err(|e| format!("复制曲库数据库失败：{e}"))?;
+        // WAL 里可能还有尚未 checkpoint 的最新改动，一起带过去才不丢数据
+        for suffix in ["-wal", "-shm"] {
+            let from = cur.join(format!("library.db{suffix}"));
+            if from.exists() {
+                let to = new_dir.join(format!("library.db{suffix}"));
+                std::fs::copy(&from, &to).map_err(|e| format!("复制数据库日志失败：{e}"))?;
+            }
+        }
+    }
+    let src_covers = cur.join("covers");
+    let dst_covers = new_dir.join("covers");
+    if src_covers.is_dir() && !dst_covers.exists() {
+        copy_dir_all(&src_covers, &dst_covers).map_err(|e| format!("复制封面缓存失败：{e}"))?;
+    }
+    let pointer = data_dir_pointer();
+    if let Some(parent) = pointer.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    }
+    std::fs::write(&pointer, new_dir.display().to_string())
+        .map_err(|e| format!("写入数据目录设置失败：{e}"))?;
+    Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -1176,6 +1270,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     dlog("BOOT");
 
+    let dir = data_dir(&args);
+    // 老版本数据在系统盘 APPDATA：首次升级搬到默认的 D 盘目录，避免升级后曲库变空
+    migrate_legacy_data_dir(&args, &dir);
     let dir = data_dir(&args);
     let db = Arc::new(Db::open(&dir.join("library.db"))?);
     dlog(&format!("DB_OPEN {}", dir.join("library.db").display()));
@@ -1287,6 +1384,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Rc::new(RefCell::new(AppState {
         db: db.clone(),
         covers: covers.clone(),
+        data_dir: dir.clone(),
         engine,
         lib_rx: None,
         audio_rx,
@@ -1389,6 +1487,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.set_cfg_coverart(db.setting("net.coverart").map(|v| v != "0").unwrap_or(true));
     app.set_cfg_exp_source(db.setting("net.exp").map(|v| v == "1").unwrap_or(true));
     app.set_cfg_tag_backup(db.setting("tag.backup").map(|v| v != "0").unwrap_or(true));
+    app.set_cfg_autoplay(db.setting("play.autoplay").map(|v| v == "1").unwrap_or(false));
+    app.set_cfg_data_dir(dir.display().to_string().into());
     // 标签匹配源：默认「自动」（中文源优先，失败再退 LRCLIB），用户不用配
     app.set_tag_source(
         db.setting("tag.source")
@@ -1405,7 +1505,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into(),
     );
     sync_roots(&app, &state);
-    sync_excl(&app, &state);
     dlog(&format!(
         "SETTINGS close_tray={cfg_close_tray} opacity={cfg_opacity:.2} theme={cfg_theme}"
     ));
@@ -2871,18 +2970,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             dlog("ROOT_RESCAN");
             start_scan(&app2, &st);
         });
-        // 排除名单「撤销」：删掉这条排除记录，重扫时该曲目会重新入库
+        // 设置页：更改数据目录（复制现有库与封面缓存，重启生效）
         let app2 = app.clone_strong();
         let st = state.clone();
-        app.on_settings_revoke_excl(move |i| {
-            let Some(item) = app2.get_excl_items().row_data(i as usize) else {
-                return;
-            };
-            let path = item.path.to_string();
-            st.borrow().db.unexclude_path(&path);
-            sync_excl(&app2, &st);
-            flash_status(&app2, "已撤销排除，重新扫描后回到曲库");
-            dlog(&format!("EXCLUDE_REVOKE path={path}"));
+        app.on_settings_pick_data_dir(move || {
+            let cur = state_data_dir(&st);
+            let picked = rfd::FileDialog::new()
+                .set_title("选择数据目录")
+                .set_directory(&cur)
+                .pick_folder();
+            let Some(d) = picked else { return };
+            match move_data_dir(&cur, &d) {
+                Ok(()) => {
+                    flash_status(
+                        &app2,
+                        &format!("数据目录已改为 {}，重启后生效", d.display()),
+                    );
+                    app2.set_cfg_data_dir(d.display().to_string().into());
+                    dlog(&format!("DATA_DIR_SET {}", d.display()));
+                }
+                Err(e) => {
+                    flash_status(&app2, &format!("更改数据目录失败：{e}"));
+                    dlog(&format!("DATA_DIR_SET_FAIL {e}"));
+                }
+            }
         });
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -2896,6 +3007,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "coverart" => s.db.setting("net.coverart").map(|v| v != "0").unwrap_or(true),
                     "exp" => s.db.setting("net.exp").map(|v| v == "1").unwrap_or(false),
                     "tagbackup" => s.db.setting("tag.backup").map(|v| v != "0").unwrap_or(true),
+                    "autoplay" => s.db.setting("play.autoplay").map(|v| v == "1").unwrap_or(false),
                     _ => return,
                 };
                 let on = !cur;
@@ -2904,6 +3016,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "itunes" => "net.itunes",
                     "coverart" => "net.coverart",
                     "exp" => "net.exp",
+                    "autoplay" => "play.autoplay",
                     _ => "tag.backup",
                 };
                 s.db.set_setting(db_key, if on { "1" } else { "0" });
@@ -2914,6 +3027,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "coverart" => app2.set_cfg_coverart(on),
                 "itunes" => app2.set_cfg_itunes(on),
                 "exp" => app2.set_cfg_exp_source(on),
+                "autoplay" => app2.set_cfg_autoplay(on),
                 _ => app2.set_cfg_tag_backup(on),
             }
             dlog(&format!("SETTING {value}={}", if on { 1 } else { 0 }));
@@ -3644,7 +3758,7 @@ fn sync_nav(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     app.set_nav_stat_time(fmt_span(stat_ms).into());
 }
 
-/// 列表就绪后恢复上次的曲目与进度（保持暂停，点击播放才出声）
+/// 列表就绪后恢复上次的曲目与进度（默认保持暂停；开启「启动后自动播放」则直接播放）
 fn try_restore(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let item = {
         let mut s = state.borrow_mut();
@@ -3662,8 +3776,14 @@ fn try_restore(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         dlog(&format!("RESTORE_MISSING id={id}"));
         return;
     }
-    play_track(app, state, id, pos, false);
-    dlog(&format!("RESTORED id={id} pos={pos:.2}"));
+    let autoplay = state
+        .borrow()
+        .db
+        .setting("play.autoplay")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    play_track(app, state, id, pos, autoplay);
+    dlog(&format!("RESTORED id={id} pos={pos:.2} autoplay={autoplay}"));
 }
 
 fn start_scan(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -3689,22 +3809,6 @@ fn sync_roots(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let roots = state.borrow().db.roots();
     let model: Vec<slint::SharedString> = roots.into_iter().map(|r| r.into()).collect();
     app.set_lib_roots(slint::ModelRc::new(slint::VecModel::from(model)));
-}
-
-/// 把数据库里的排除名单同步到设置页（文件名 + 完整路径）
-fn sync_excl(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
-    let paths = state.borrow().db.excluded_list();
-    let model: Vec<ExclItem> = paths
-        .into_iter()
-        .map(|p| {
-            let name = std::path::Path::new(&p)
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| p.clone());
-            ExclItem { name: name.into(), path: p.into() }
-        })
-        .collect();
-    app.set_excl_items(slint::ModelRc::new(slint::VecModel::from(model)));
 }
 
 fn do_toggle_play(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -4981,12 +5085,9 @@ fn remove_track_from_context(app: &AppWindow, state: &Rc<RefCell<AppState>>, id:
         flash_status(app, "移除失败");
         return;
     }
-    // 记忆式排除：记下路径，重扫时不再入库；磁盘文件保持不动
     if let Some(path) = &removed_path {
-        state.borrow().db.exclude_path(path);
-        dlog(&format!("EXCLUDE path={path}"));
+        dlog(&format!("LIB_REMOVE path={path}"));
     }
-    sync_excl(app, state);
     {
         let mut s = state.borrow_mut();
         s.fav.remove(&id);
@@ -5004,7 +5105,7 @@ fn remove_track_from_context(app: &AppWindow, state: &Rc<RefCell<AppState>>, id:
         enter_route(app, state, route);
     }
     sync_nav(app, state);
-    flash_status(app, "已从曲库移除（未删除文件）");
+    flash_status(app, "已从曲库移除");
     dlog(&format!("MENU_REMOVE track={id} library"));
 }
 

@@ -174,11 +174,8 @@ CREATE TABLE IF NOT EXISTS roots (
     added_at INTEGER NOT NULL
 );
 
--- 记忆式排除：用户从曲库移除过的路径，扫描时直接跳过（磁盘文件不动）
-CREATE TABLE IF NOT EXISTS excluded_paths (
-    path        TEXT PRIMARY KEY,
-    excluded_at INTEGER NOT NULL
-);
+-- 旧版本用过「记忆式排除」，现在改为纯曲库移除：把遗留表删掉，扫描不再跳过任何文件
+DROP TABLE IF EXISTS excluded_paths;
 
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -490,48 +487,6 @@ impl Db {
         .optional()
         .ok()
         .flatten()
-    }
-
-    /// 记下一个「已从曲库移除」的路径：之后扫描遇到同一路径不再入库（磁盘文件不删）
-    pub fn exclude_path(&self, path: &str) {
-        let conn = self.conn.lock().unwrap();
-        let _ = conn.execute(
-            "INSERT INTO excluded_paths(path, excluded_at) VALUES(?1, ?2)
-             ON CONFLICT(path) DO UPDATE SET excluded_at = excluded.excluded_at",
-            params![path, now_secs()],
-        );
-    }
-
-    /// 全部排除路径（扫描开始时一次性读出，热路径不做逐文件查询）
-    pub fn excluded_paths(&self) -> std::collections::HashSet<String> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = match conn.prepare_cached("SELECT path FROM excluded_paths") {
-            Ok(s) => s,
-            Err(_) => return std::collections::HashSet::new(),
-        };
-        stmt.query_map([], |r| r.get::<_, String>(0))
-            .map(|it| it.filter_map(|r| r.ok()).collect())
-            .unwrap_or_default()
-    }
-
-    /// 排除名单（路径按排除时间倒序），设置页展示用
-    pub fn excluded_list(&self) -> Vec<String> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = match conn
-            .prepare_cached("SELECT path FROM excluded_paths ORDER BY excluded_at DESC, path")
-        {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
-        };
-        stmt.query_map([], |r| r.get::<_, String>(0))
-            .map(|it| it.filter_map(|r| r.ok()).collect())
-            .unwrap_or_default()
-    }
-
-    /// 撤销排除：从名单里删掉该路径，之后扫描会重新入库（磁盘文件不动）
-    pub fn unexclude_path(&self, path: &str) {
-        let conn = self.conn.lock().unwrap();
-        let _ = conn.execute("DELETE FROM excluded_paths WHERE path = ?1", params![path]);
     }
 
     /// 从曲库移除一条记录（只删数据库行，不动磁盘文件），并清掉关联的歌单/收藏/历史。
