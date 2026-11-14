@@ -81,6 +81,8 @@ pub fn scan(db: Arc<Db>, covers_dir: PathBuf, roots: Vec<PathBuf>, tx: Sender<Li
     // ---- 1. 收集变化文件（只 stat，不解析） ----
     let mut pending: Vec<Pending> = Vec::new();
     let mut present_per_root: Vec<(String, Vec<String>)> = Vec::new();
+    // 用户从曲库移除过的路径：磁盘上还在，但永远不再入库
+    let excluded = db.excluded_paths();
 
     for root in &roots {
         let root_s = root.to_string_lossy().to_string();
@@ -101,6 +103,10 @@ pub fn scan(db: Arc<Db>, covers_dir: PathBuf, roots: Vec<PathBuf>, tx: Sender<Li
                 continue;
             };
             let ps = path.to_string_lossy().to_string();
+            if excluded.contains(&ps) {
+                // 已被用户从曲库移除：不再入库，也不参与增量判断
+                continue;
+            }
             present.push(ps.clone());
             match known.get(&ps) {
                 Some(&(m, s)) if m == mtime && s == size => {}

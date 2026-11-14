@@ -4775,9 +4775,15 @@ fn remove_track_from_context(app: &AppWindow, state: &Rc<RefCell<AppState>>, id:
         dlog(&format!("MENU_REMOVE track={id} playlist={pid}"));
         return;
     }
+    let removed_path = state.borrow().db.track(id).map(|t| t.path);
     if state.borrow().db.delete_track(id).is_err() {
         flash_status(app, "移除失败");
         return;
+    }
+    // 记忆式排除：记下路径，重扫时不再入库；磁盘文件保持不动
+    if let Some(path) = &removed_path {
+        state.borrow().db.exclude_path(path);
+        dlog(&format!("EXCLUDE path={path}"));
     }
     {
         let mut s = state.borrow_mut();
