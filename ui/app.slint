@@ -90,6 +90,30 @@ export struct HeatTick {
 
 // ---------- 通用组件 ----------
 
+// 主题色板：0 暗紫 / 1 纯黑 / 2 浅色
+// 组件里所有大面积底色、文字与描边都从这里取，切主题时整窗一起变
+export global Theme {
+    in-out property <int> mode: 0;
+    in property <bool> light: mode == 2;
+
+    // 大写色值：这里刻意与组件里的字面量区分开，避免批量替换时自我引用
+    in property <color> app-bg: light ? #F2F2F7 : (mode == 1 ? #050506 : #0B0B10);
+    in property <color> surface: light ? #FFFFFF : (mode == 1 ? #0D0D12 : #12121A);
+    in property <color> surface-2: light ? #F7F7FB : (mode == 1 ? #111116 : #16161D);
+    in property <color> bar: light ? #FBFBFD : (mode == 1 ? #050506 : #0F0F17);
+
+    in property <color> ink: light ? #1D1D29 : #F0F0F5;
+    in property <color> ink-2: light ? #4B4B5D : #DCDCE8;
+    in property <color> ink-3: light ? #74748A : #9A9AB0;
+    in property <color> ink-4: light ? #8D8DA0 : #5A5A70;
+
+    in property <color> line: light ? #00000024 : #FFFFFF12;
+    in property <color> line-2: light ? #00000014 : #FFFFFF0D;
+    in property <color> chip: light ? #0000000A : #FFFFFF0D;
+    // 强调文字（当前播放/选中项）
+    in property <color> accent-text: light ? #5B4BC4 : #C9B9FF;
+}
+
 // 页容器：覆盖式切换，页本身硬切，过渡由 Rust 60Hz 驱动遮罩
 component Page inherits Rectangle {
     in property <bool> active: false;
@@ -116,14 +140,14 @@ component Capsule inherits Rectangle {
     border-radius: 999px;
     opacity: self.can-click ? 1.0 : 0.38;
     border-width: 1px;
-    border-color: primary ? #8b7cff : (active ? #8b7cffa8 : (cap_touch.has-hover ? #ffffff29 : #ffffff14));
-    background: primary ? #8b7cff : (active ? #8b7cff2e : (cap_touch.has-hover ? #ffffff0d : transparent));
+    border-color: primary ? #8b7cff : (active ? #8b7cffa8 : (cap_touch.has-hover ? Theme.line : Theme.line));
+    background: primary ? #8b7cff : (active ? #8b7cff2e : (cap_touch.has-hover ? Theme.line-2 : transparent));
 
     cap_text := Text {
         width: 100%;
         height: 100%;
         text: label;
-        color: primary ? #ffffff : (active ? #d8d0ff : (cap_touch.has-hover ? #f0f0f5 : #9a9ab0));
+        color: primary ? #ffffff : (active ? (Theme.light ? #4a3bb5 : #d8d0ff) : (cap_touch.has-hover ? Theme.ink : Theme.ink-3));
         font-size: label-size;
         font-weight: active || primary ? 600 : 400;
         horizontal-alignment: center;
@@ -147,8 +171,8 @@ component NavPill inherits Rectangle {
     width: 172px;
     border-radius: 16px;
     border-width: 1px;
-    border-color: active ? #8b7cffcc : (nav_touch.has-hover ? #ffffff26 : #ffffff12);
-    background: active ? #8b7cff26 : (nav_touch.has-hover ? #ffffff0a : #ffffff06);
+    border-color: active ? #8b7cffcc : (nav_touch.has-hover ? Theme.line : Theme.line);
+    background: active ? #8b7cff26 : (nav_touch.has-hover ? Theme.line-2 : Theme.line-2);
 
     // 名称：左上角（字号比顶部胶囊更大）
     Text {
@@ -157,7 +181,7 @@ component NavPill inherits Rectangle {
         width: parent.width - 28px;
         height: 18px;
         text: title;
-        color: active ? #e6e0ff : #dcdce6;
+        color: active ? (Theme.light ? #4a3bb5 : #e6e0ff) : Theme.ink;
         font-size: 15px;
         font-weight: 700;
         vertical-alignment: center;
@@ -170,7 +194,7 @@ component NavPill inherits Rectangle {
         width: parent.width - 28px;
         height: 15px;
         text: desc;
-        color: active ? #ab9ef2 : #6f6f86;
+        color: active ? (Theme.light ? #5b4bc4 : #ab9ef2) : (Theme.light ? #7b7b8e : #6f6f86);
         font-size: 11px;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -191,8 +215,8 @@ component JumpBtn inherits Rectangle {
     height: 28px;
     border-radius: 9px;
     border-width: 1px;
-    border-color: jb_touch.has-hover ? #ffffff33 : #ffffff12;
-    background: jb_touch.has-hover ? #ffffff0f : transparent;
+    border-color: jb_touch.has-hover ? Theme.line : Theme.line;
+    background: jb_touch.has-hover ? Theme.line-2 : transparent;
 
     Path {
         x: (parent.width - self.width) / 2;
@@ -201,7 +225,7 @@ component JumpBtn inherits Rectangle {
         height: 15px;
         viewbox-width: 24;
         viewbox-height: 24;
-        stroke: jb_touch.has-hover ? #f0f0f5 : #9a9ab0;
+        stroke: jb_touch.has-hover ? Theme.ink : Theme.ink-3;
         stroke-width: 2px;
         stroke-line-cap: round;
         stroke-line-join: round;
@@ -228,8 +252,8 @@ component SortPicker inherits Rectangle {
     width: root.box-width;
     border-radius: 999px;
     border-width: 1px;
-    border-color: sp-touch.has-hover || open ? #ffffff29 : #ffffff14;
-    background: sp-touch.has-hover || open ? #ffffff0d : transparent;
+    border-color: sp-touch.has-hover || open ? Theme.line : Theme.line;
+    background: sp-touch.has-hover || open ? Theme.line-2 : transparent;
 
     HorizontalLayout {
         padding-left: 12px;
@@ -238,7 +262,7 @@ component SortPicker inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: labels.length > index && index >= 0 ? labels[index] : "排序";
-            color: sp-touch.has-hover || open ? #f0f0f5 : #9a9ab0;
+            color: sp-touch.has-hover || open ? Theme.ink : Theme.ink-3;
             font-size: 12px;
             vertical-alignment: center;
             overflow: elide;
@@ -248,7 +272,7 @@ component SortPicker inherits Rectangle {
             height: 10px;
             viewbox-width: 24;
             viewbox-height: 24;
-            stroke: #7a7a92;
+            stroke: Theme.ink-4;
             stroke-width: 2px;
             stroke-line-cap: round;
             stroke-line-join: round;
@@ -276,7 +300,7 @@ component SortMenu inherits Rectangle {
     visible: open;
     border-radius: 10px;
     border-width: 1px;
-    border-color: #ffffff1f;
+    border-color: Theme.line;
     background: #1b1b24;
     drop-shadow-blur: 18px;
     drop-shadow-color: #00000073;
@@ -287,13 +311,13 @@ component SortMenu inherits Rectangle {
         for opt[idx] in root.labels : Rectangle {
             height: 30px;
             border-radius: 6px;
-            background: idx == root.index ? #8b7cff2e : (opt-touch.has-hover ? #ffffff0f : transparent);
+            background: idx == root.index ? #8b7cff2e : (opt-touch.has-hover ? Theme.line-2 : transparent);
             Text {
                 x: 10px;
                 width: parent.width - 20px;
                 height: 100%;
                 text: opt;
-                color: idx == root.index ? #d8d0ff : #c6c6d4;
+                color: idx == root.index ? #d8d0ff : Theme.ink-2;
                 font-size: 12px;
                 vertical-alignment: center;
                 overflow: elide;
@@ -314,8 +338,8 @@ component SortDirButton inherits Rectangle {
     height: 28px;
     border-radius: 999px;
     border-width: 1px;
-    border-color: sd-touch.has-hover ? #ffffff29 : #ffffff14;
-    background: sd-touch.has-hover ? #ffffff0d : transparent;
+    border-color: sd-touch.has-hover ? Theme.line : Theme.line;
+    background: sd-touch.has-hover ? Theme.line-2 : transparent;
 
     Path {
         x: (parent.width - self.width) / 2;
@@ -324,7 +348,7 @@ component SortDirButton inherits Rectangle {
         height: 14px;
         viewbox-width: 24;
         viewbox-height: 24;
-        stroke: sd-touch.has-hover ? #f0f0f5 : #9a9ab0;
+        stroke: sd-touch.has-hover ? Theme.ink : Theme.ink-3;
         stroke-width: 2px;
         stroke-line-cap: round;
         stroke-line-join: round;
@@ -346,7 +370,7 @@ component WinBtn inherits Rectangle {
     width: 26px;
     height: 26px;
     border-radius: 8px;
-    background: wb-touch.has-hover ? (danger ? #e5484d33 : #ffffff14) : transparent;
+    background: wb-touch.has-hover ? (danger ? #e5484d33 : Theme.line) : transparent;
 
     Path {
         x: (parent.width - self.width) / 2;
@@ -355,7 +379,7 @@ component WinBtn inherits Rectangle {
         height: 13px;
         viewbox-width: 24;
         viewbox-height: 24;
-        stroke: danger && wb-touch.has-hover ? #ff8b8f : (wb-touch.has-hover ? #f0f0f5 : #9a9ab0);
+        stroke: danger && wb-touch.has-hover ? #ff8b8f : (wb-touch.has-hover ? Theme.ink : Theme.ink-3);
         stroke-width: 2px;
         stroke-line-cap: round;
         stroke-line-join: round;
@@ -373,7 +397,7 @@ component WinBtn inherits Rectangle {
 // ---------- 线性图标：统一 24 视框 / 2 单位描边（视觉约 1.3px @16，与 Ycho 一致） ----------
 component Icon inherits Path {
     in property <length> icon-size: 16px;
-    in property <color> tint: #9a9ab0;
+    in property <color> tint: Theme.ink-3;
     in property <length> weight: 2px;
 
     width: icon-size;
@@ -390,7 +414,7 @@ component Icon inherits Path {
 // 实心图标（播放 / 暂停）：fill 承担主体，stroke 只负责圆角收边
 component SolidIcon inherits Path {
     in property <length> icon-size: 16px;
-    in property <color> tint: #f0f0f5;
+    in property <color> tint: Theme.ink;
 
     width: icon-size;
     height: icon-size;
@@ -485,7 +509,7 @@ component CtrlBtn inherits Rectangle {
     width: btn-size;
     height: btn-size;
     border-radius: btn-size / 2;
-    background: ctrl_touch.has-hover ? (on ? #8b7cff33 : #ffffff12) : (on ? #8b7cff1f : transparent);
+    background: ctrl_touch.has-hover ? (on ? #8b7cff33 : Theme.line) : (on ? #8b7cff1f : transparent);
 
     // 外层 VerticalLayout 负责垂直居中，内层 HorizontalLayout 负责水平居中
     VerticalLayout {
@@ -494,15 +518,15 @@ component CtrlBtn inherits Rectangle {
         alignment: center;
         HorizontalLayout {
             alignment: center;
-            if kind == 0 : IPrev { icon-size: 18px; tint: ctrl_touch.has-hover ? #ffffff : #d0d0de; }
-            if kind == 1 : INext { icon-size: 18px; tint: ctrl_touch.has-hover ? #ffffff : #d0d0de; }
-            if kind == 2 : IRepeat { icon-size: 15px; tint: on ? #c0b4ff : (ctrl_touch.has-hover ? #e2e2f2 : #8a8aa0); }
-            if kind == 3 : IShuffle { icon-size: 15px; tint: on ? #c0b4ff : (ctrl_touch.has-hover ? #e2e2f2 : #8a8aa0); }
-            if kind == 4 : IHeart { icon-size: 16px; tint: on ? #ff6b9d : (ctrl_touch.has-hover ? #c4c4d6 : #6a6a80); }
-            if kind == 5 : IPlus { icon-size: 16px; tint: ctrl_touch.has-hover ? #c4c4d6 : #6a6a80; }
-            if kind == 6 : IMinus { icon-size: 14px; tint: ctrl_touch.has-hover ? #f0f0f5 : #9a9ab0; }
-            if kind == 7 : IPlus { icon-size: 14px; tint: ctrl_touch.has-hover ? #f0f0f5 : #9a9ab0; }
-            if kind == 8 : IList { icon-size: 16px; tint: on ? #c0b4ff : (ctrl_touch.has-hover ? #e2e2f2 : #8a8aa0); }
+            if kind == 0 : IPrev { icon-size: 18px; tint: ctrl_touch.has-hover ? Theme.ink : Theme.ink-2; }
+            if kind == 1 : INext { icon-size: 18px; tint: ctrl_touch.has-hover ? Theme.ink : Theme.ink-2; }
+            if kind == 2 : IRepeat { icon-size: 15px; tint: on ? (Theme.light ? #6b5bd6 : Theme.accent-text) : (ctrl_touch.has-hover ? Theme.ink-2 : Theme.ink-3); }
+            if kind == 3 : IShuffle { icon-size: 15px; tint: on ? (Theme.light ? #6b5bd6 : Theme.accent-text) : (ctrl_touch.has-hover ? Theme.ink-2 : Theme.ink-3); }
+            if kind == 4 : IHeart { icon-size: 16px; tint: on ? #ff6b9d : (ctrl_touch.has-hover ? Theme.ink-2 : Theme.ink-4); }
+            if kind == 5 : IPlus { icon-size: 16px; tint: ctrl_touch.has-hover ? Theme.ink-2 : Theme.ink-4; }
+            if kind == 6 : IMinus { icon-size: 14px; tint: ctrl_touch.has-hover ? Theme.ink : Theme.ink-3; }
+            if kind == 7 : IPlus { icon-size: 14px; tint: ctrl_touch.has-hover ? Theme.ink : Theme.ink-3; }
+            if kind == 8 : IList { icon-size: 16px; tint: on ? Theme.accent-text : (ctrl_touch.has-hover ? Theme.ink-2 : Theme.ink-3); }
         }
     }
     ctrl_touch := TouchArea {
@@ -520,13 +544,13 @@ component RowAction inherits Rectangle {
     width: 26px;
     height: 26px;
     border-radius: 13px;
-    background: row_touch.has-hover ? (kind == 5 ? #2e1d25 : #ffffff12) : transparent;
+    background: row_touch.has-hover ? (kind == 5 ? #2e1d25 : Theme.line) : transparent;
 
-    if kind == 0 : IPen { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? #c4c4d6 : #6a6a80; }
-    if kind == 1 : IHeart { x: 6px; y: 6px; icon-size: 14px; tint: on ? #ff6b9d : (row_touch.has-hover ? #9a9ab4 : #5a5a70); }
-    if kind == 2 : IPlus { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? #c4c4d6 : #6a6a80; }
-    if kind == 3 : IChevronUp { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? #e2e2f2 : #8b8ba4; }
-    if kind == 4 : IChevronDown { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? #e2e2f2 : #8b8ba4; }
+    if kind == 0 : IPen { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? Theme.ink-2 : Theme.ink-4; }
+    if kind == 1 : IHeart { x: 6px; y: 6px; icon-size: 14px; tint: on ? #ff6b9d : (row_touch.has-hover ? #9a9ab4 : Theme.ink-4); }
+    if kind == 2 : IPlus { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? Theme.ink-2 : Theme.ink-4; }
+    if kind == 3 : IChevronUp { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? Theme.ink-2 : Theme.ink-3; }
+    if kind == 4 : IChevronDown { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? Theme.ink-2 : Theme.ink-3; }
     if kind == 5 : IClose { x: 6px; y: 6px; icon-size: 14px; tint: row_touch.has-hover ? #ff8fa8 : #9a7a86; }
 
     row_touch := TouchArea {
@@ -581,9 +605,9 @@ component Modal inherits Rectangle {
         width: 380px;
         height: root.card-h;
         border-radius: 14px;
-        background: #16161d;
+        background: Theme.surface-2;
         border-width: 1px;
-        border-color: #2c2c3a;
+        border-color: Theme.surface-2;
 
         // 卡片本身不吃点击，避免穿透到遮罩关闭
         TouchArea {}
@@ -592,7 +616,7 @@ component Modal inherits Rectangle {
             padding: 16px;
             spacing: 10px;
 
-            Text { text: root.title; color: #f0f0f7; font-size: 15px; font-weight: 700; }
+            Text { text: root.title; color: Theme.ink; font-size: 15px; font-weight: 700; }
             if root.hint != "" : Text {
                 text: root.hint;
                 color: #7b7b90;
@@ -605,9 +629,9 @@ component Modal inherits Rectangle {
             if root.show-input : Rectangle {
                 height: 36px;
                 border-radius: 8px;
-                background: #0f0f15;
+                background: Theme.surface;
                 border-width: 1px;
-                border-color: #2c2c3a;
+                border-color: Theme.surface-2;
 
                 TextInput {
                     x: 10px;
@@ -615,7 +639,7 @@ component Modal inherits Rectangle {
                     width: parent.width - 20px;
                     height: parent.height - 10px;
                     text <=> root.edit-text;
-                    color: #e8e8f2;
+                    color: Theme.ink-2;
                     font-size: 13px;
                     single-line: true;
                     accepted => { root.ok(); }
@@ -646,7 +670,7 @@ component Modal inherits Rectangle {
                             width: parent.width - 16px;
                             height: 18px;
                             text: it.name;
-                            color: #dedee9;
+                            color: Theme.ink-2;
                             font-size: 13px;
                             overflow: elide;
                             wrap: no-wrap;
@@ -657,7 +681,7 @@ component Modal inherits Rectangle {
                             width: parent.width - 16px;
                             height: 14px;
                             text: it.sub;
-                            color: #6d6d82;
+                            color: Theme.ink-4;
                             font-size: 11px;
                         }
                         it_touch := TouchArea {
@@ -756,14 +780,14 @@ component RowList inherits Rectangle {
             height: root.mode == 0 ? view.cell-h - 4px : 64px;
             border-radius: root.mode == 0 ? 8px : 12px;
             border-width: root.mode == 0 ? 0px : 1px;
-            border-color: row_hover.has-hover ? #8b7cff5c : (row.is-current ? #8b7cffa8 : (root.sel-index == root.start + i ? #8b7cff8c : #ffffff0f));
+            border-color: row_hover.has-hover ? #8b7cff5c : (row.is-current ? #8b7cffa8 : (root.sel-index == root.start + i ? #8b7cff8c : Theme.line-2));
             background: root.mode == 0
-                ? (row_hover.has-hover ? #ffffff0d
+                ? (row_hover.has-hover ? Theme.line-2
                     : (row.is-current ? #8b7cff1a
                     : ((row.is-selected || root.sel-index == root.start + i) ? #8b7cff2e : transparent)))
                 : (row_hover.has-hover ? #17171f
                     : (row.is-current ? #8b7cff24
-                    : (root.sel-index == root.start + i ? #8b7cff1f : #12121a)));
+                    : (root.sel-index == root.start + i ? #8b7cff1f : Theme.surface)));
 
             row_hover := TouchArea {
                 // 单击只选中；双击才播放（Slint 的 double-clicked 在第二击时额外触发，
@@ -797,7 +821,7 @@ component RowList inherits Rectangle {
                 width: 34px;
                 height: 100%;
                 text: root.start + i + 1;
-                color: row.is-current ? #b4a6ff : #5a5a70;
+                color: row.is-current ? #b4a6ff : Theme.ink-4;
                 font-size: 12px;
                 horizontal-alignment: end;
                 vertical-alignment: center;
@@ -828,11 +852,11 @@ component RowList inherits Rectangle {
                 width: root.mode == 0 ? 38px : 44px;
                 height: root.mode == 0 ? 38px : 44px;
                 border-radius: root.mode == 2 ? (root.mode == 0 ? 19px : 22px) : (root.mode == 0 ? 8px : 10px);
-                background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                background: @linear-gradient(150deg, Theme.surface-2 0%, Theme.surface-2 100%);
                 clip: true;
 
-                if root.mode == 3 : IList { x: 11px; y: 11px; icon-size: 16px; tint: #3f3f52; }
-                if root.mode != 3 : IMusic { x: 11px; y: 11px; icon-size: 16px; tint: #3f3f52; }
+                if root.mode == 3 : IList { x: 11px; y: 11px; icon-size: 16px; tint: Theme.line; }
+                if root.mode != 3 : IMusic { x: 11px; y: 11px; icon-size: 16px; tint: Theme.line; }
                 Image {
                     source: row.cover;
                     width: 100%;
@@ -847,7 +871,7 @@ component RowList inherits Rectangle {
                 width: root.mode == 0 ? Math.max(80px, view.album-x - 130px) : parent.width - 108px;
                 height: 18px;
                 text: row.title;
-                color: row.is-current ? #c9b9ff : #f0f0f5;
+                color: row.is-current ? Theme.accent-text : Theme.ink;
                 font-size: 14px;
                 overflow: elide;
                 wrap: no-wrap;
@@ -872,7 +896,7 @@ component RowList inherits Rectangle {
                             width: 100%;
                             height: 100%;
                             text: p;
-                            color: p_touch.has-hover ? #b4a6ff : #7a7a92;
+                            color: p_touch.has-hover ? #b4a6ff : Theme.ink-4;
                             font-size: 12px;
                             vertical-alignment: center;
                             wrap: no-wrap;
@@ -896,7 +920,7 @@ component RowList inherits Rectangle {
                                 width: 100%;
                                 height: 100%;
                                 text: row.artist-seps[j];
-                                color: #7a7a92;
+                                color: Theme.ink-4;
                                 font-size: 12px;
                                 vertical-alignment: center;
                                 wrap: no-wrap;
@@ -911,7 +935,7 @@ component RowList inherits Rectangle {
                 width: parent.width - 108px;
                 height: 16px;
                 text: row.sub;
-                color: #7a7a92;
+                color: Theme.ink-4;
                 font-size: 12px;
                 overflow: elide;
                 wrap: no-wrap;
@@ -922,7 +946,7 @@ component RowList inherits Rectangle {
                 x: parent.width - 34px;
                 y: (parent.height - 16px) / 2;
                 icon-size: 16px;
-                tint: row_hover.has-hover ? #c0b4ff : #4a4a5e;
+                tint: row_hover.has-hover ? Theme.accent-text : #4a4a5e;
             }
 
             // 歌曲行：专辑名可点击，跳到该专辑列表（列位置在歌名与时长之间居中）
@@ -945,7 +969,7 @@ component RowList inherits Rectangle {
                         width: 100%;
                         height: 100%;
                         text: row.album;
-                        color: album_touch.has-hover ? #b4a6ff : #7a7a92;
+                        color: album_touch.has-hover ? #b4a6ff : Theme.ink-4;
                         font-size: 12px;
                         vertical-alignment: center;
                         overflow: elide;
@@ -971,7 +995,7 @@ component RowList inherits Rectangle {
                 width: 58px;
                 height: 100%;
                 text: row.duration-text;
-                color: #6a6a80;
+                color: Theme.ink-4;
                 font-size: 12px;
                 horizontal-alignment: end;
                 vertical-alignment: center;
@@ -1069,7 +1093,7 @@ component BrowsePage inherits Rectangle {
             spacing: 10px;
             Text {
                 text: root.list-title;
-                color: #f0f0f5;
+                color: Theme.ink;
                 font-size: 22px;
                 font-weight: 700;
                 letter-spacing: -0.3px;
@@ -1077,7 +1101,7 @@ component BrowsePage inherits Rectangle {
             }
             Text {
                 text: root.total + (root.mode == 0 ? " 首" : (root.mode == 1 ? " 张专辑" : (root.mode == 2 ? " 位艺人" : " 个歌单")));
-                color: #7a7a92;
+                color: Theme.ink-4;
                 font-size: 12px;
                 vertical-alignment: center;
             }
@@ -1090,7 +1114,7 @@ component BrowsePage inherits Rectangle {
                     width: 100%;
                     height: 100%;
                     text: root.note;
-                    color: #c0b4ff;
+                    color: Theme.accent-text;
                     font-size: 12px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -1113,16 +1137,16 @@ component BrowsePage inherits Rectangle {
                 width: 220px;
                 height: 28px;
                 border-radius: 999px;
-                background: #ffffff0a;
+                background: Theme.line-2;
                 border-width: 1px;
-                border-color: #ffffff14;
+                border-color: Theme.line;
                 // 用 TextInput 而不是 LineEdit：LineEdit 自带一层底色/描边，会套出「框里再一个框」
                 TextInput {
                     x: 12px;
                     width: parent.width - 24px;
                     height: parent.height;
                     text <=> root.search-text;
-                    color: #e9e3ff;
+                    color: Theme.ink-2;
                     font-size: 12px;
                     single-line: true;
                     vertical-alignment: center;
@@ -1134,7 +1158,7 @@ component BrowsePage inherits Rectangle {
                     width: parent.width - 24px;
                     height: parent.height;
                     text: "搜索曲库，回车查看";
-                    color: #5a5a70;
+                    color: Theme.ink-4;
                     font-size: 12px;
                     vertical-alignment: center;
                     overflow: elide;
@@ -1169,7 +1193,7 @@ component BrowsePage inherits Rectangle {
                 x: 10px;
                 width: 34px;
                 text: "#";
-                color: #5a5a70;
+                color: Theme.ink-4;
                 font-size: 12px;
                 horizontal-alignment: end;
                 vertical-alignment: center;
@@ -1177,7 +1201,7 @@ component BrowsePage inherits Rectangle {
             Text {
                 x: root.mode == 0 ? 106px : 64px;
                 text: root.mode == 0 ? "标题" : (root.mode == 1 ? "专辑" : (root.mode == 2 ? "艺人" : "歌单"));
-                color: #5a5a70;
+                color: Theme.ink-4;
                 font-size: 12px;
                 vertical-alignment: center;
             }
@@ -1185,7 +1209,7 @@ component BrowsePage inherits Rectangle {
                 x: (106px + (parent.width - 176px)) / 2 - 90px;
                 width: 180px;
                 text: "专辑";
-                color: #5a5a70;
+                color: Theme.ink-4;
                 font-size: 12px;
                 vertical-alignment: center;
             }
@@ -1193,7 +1217,7 @@ component BrowsePage inherits Rectangle {
                 x: parent.width - 176px;
                 width: 58px;
                 text: "时长";
-                color: #5a5a70;
+                color: Theme.ink-4;
                 font-size: 12px;
                 horizontal-alignment: end;
                 vertical-alignment: center;
@@ -1264,7 +1288,7 @@ component TagCheck inherits Rectangle {
     height: 16px;
     border-radius: 4px;
     border-width: 1px;
-    border-color: checked ? #8b7cff : (tc_hover.has-hover ? #ffffff70 : #ffffff40);
+    border-color: checked ? #8b7cff : (tc_hover.has-hover ? Theme.line : Theme.line);
     background: checked ? #8b7cff : transparent;
 
     if checked : Path {
@@ -1292,9 +1316,9 @@ component EditField inherits Rectangle {
 
     height: strong ? 30px : 26px;
     border-radius: 6px;
-    background: #ffffff08;
+    background: Theme.line-2;
     border-width: 1px;
-    border-color: #ffffff0f;
+    border-color: Theme.line-2;
 
     HorizontalLayout {
         padding-left: 8px;
@@ -1303,7 +1327,7 @@ component EditField inherits Rectangle {
         Text {
             width: 42px;
             text: root.label;
-            color: #6a6a80;
+            color: Theme.ink-4;
             font-size: 11px;
             vertical-alignment: center;
         }
@@ -1311,7 +1335,7 @@ component EditField inherits Rectangle {
             horizontal-stretch: 1;
             height: 100%;
             text <=> root.value;
-            color: root.strong ? #f0f0f5 : #dcdce8;
+            color: root.strong ? Theme.ink : Theme.ink-2;
             font-size: root.strong ? 14px : 12px;
             font-weight: root.strong ? 700 : 400;
             single-line: true;
@@ -1401,7 +1425,7 @@ component TagPage inherits Rectangle {
             spacing: 10px;
             Text {
                 text: "标签";
-                color: #f0f0f5;
+                color: Theme.ink;
                 font-size: 22px;
                 font-weight: 700;
                 letter-spacing: -0.3px;
@@ -1409,7 +1433,7 @@ component TagPage inherits Rectangle {
             }
             Text {
                 text: root.total + " 首";
-                color: #7a7a92;
+                color: Theme.ink-4;
                 font-size: 12px;
                 vertical-alignment: center;
             }
@@ -1431,7 +1455,7 @@ component TagPage inherits Rectangle {
             Rectangle { horizontal-stretch: 1; background: transparent; }
             Text {
                 text: (root.busy && !root.batch-running) ? "处理中…" : root.status;
-                color: root.status == "" ? transparent : #9a9ab0;
+                color: root.status == "" ? transparent : Theme.ink-3;
                 font-size: 12px;
                 vertical-alignment: center;
                 overflow: elide;
@@ -1468,14 +1492,14 @@ component TagPage inherits Rectangle {
             spacing: 8px;
             Text {
                 text: "标签项可直接改，改完点「保存」写回；匹配源在设置页";
-                color: #5a5a70;
+                color: Theme.ink-4;
                 font-size: 12px;
                 vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; background: transparent; }
             Text {
                 text: "匹配只进内存，点「保存」才写文件标签";
-                color: #5a5a70;
+                color: Theme.ink-4;
                 font-size: 12px;
                 vertical-alignment: center;
             }
@@ -1489,9 +1513,9 @@ component TagPage inherits Rectangle {
             Rectangle {
                 width: 320px;
                 border-radius: 12px;
-                background: #ffffff06;
+                background: Theme.surface;
                 border-width: 1px;
-                border-color: #ffffff10;
+                border-color: Theme.line-2;
                 clip: true;
 
                 Flickable {
@@ -1516,7 +1540,7 @@ component TagPage inherits Rectangle {
                                 width: 144px;
                                 height: 144px;
                                 border-radius: 10px;
-                                background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                                background: @linear-gradient(150deg, Theme.surface-2 0%, Theme.surface-2 100%);
                                 clip: true;
 
                                 if root.d-has-cover : Image {
@@ -1529,7 +1553,7 @@ component TagPage inherits Rectangle {
                                     width: 100%;
                                     height: 100%;
                                     text: "无封面";
-                                    color: #5a5a70;
+                                    color: Theme.ink-4;
                                     font-size: 13px;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
@@ -1541,9 +1565,9 @@ component TagPage inherits Rectangle {
                                     width: 74px;
                                     height: 26px;
                                     border-radius: 999px;
-                                    background: #0b0b10cc;
+                                    background: Theme.app-bg;
                                     border-width: 1px;
-                                    border-color: root.cover-overwrite ? #8b7cffa8 : #ffffff1f;
+                                    border-color: root.cover-overwrite ? #8b7cffa8 : Theme.line;
 
                                     HorizontalLayout {
                                         padding-left: 8px;
@@ -1554,13 +1578,13 @@ component TagPage inherits Rectangle {
                                             height: 14px;
                                             border-radius: 4px;
                                             border-width: 1px;
-                                            border-color: root.cover-overwrite ? #8b7cff : #ffffff40;
+                                            border-color: root.cover-overwrite ? #8b7cff : Theme.line;
                                             background: root.cover-overwrite ? #8b7cff : transparent;
                                         }
                                         Text {
                                             horizontal-stretch: 1;
                                             text: "覆盖";
-                                            color: root.cover-overwrite ? #e9e3ff : #b8b8c8;
+                                            color: root.cover-overwrite ? Theme.ink-2 : Theme.ink-2;
                                             font-size: 12px;
                                             vertical-alignment: center;
                                         }
@@ -1611,7 +1635,7 @@ component TagPage inherits Rectangle {
                         Rectangle {
                             width: 100%;
                             height: 1px;
-                            background: #ffffff10;
+                            background: Theme.line-2;
                         }
 
                         HorizontalLayout {
@@ -1619,14 +1643,14 @@ component TagPage inherits Rectangle {
                             spacing: 8px;
                             Text {
                                 text: "歌词";
-                                color: #e6e6ee;
+                                color: Theme.ink-2;
                                 font-size: 13px;
                                 font-weight: 600;
                                 vertical-alignment: center;
                             }
                             Text {
                                 text: root.d-has-lyrics ? "" : "无";
-                                color: #6a6a80;
+                                color: Theme.ink-4;
                                 font-size: 12px;
                                 vertical-alignment: center;
                             }
@@ -1642,7 +1666,7 @@ component TagPage inherits Rectangle {
                             width: 100%;
                             height: 18px;
                             text: root.d-has-lyrics ? root.d-lyrics : "无内嵌歌词 · 点「编辑」写歌词";
-                            color: root.d-has-lyrics ? #b8b8c8 : #5a5a70;
+                            color: root.d-has-lyrics ? Theme.ink-2 : Theme.ink-4;
                             font-size: 12px;
                             overflow: elide;
                             wrap: no-wrap;
@@ -1651,7 +1675,7 @@ component TagPage inherits Rectangle {
                         if root.d-note != "" : Text {
                             width: 100%;
                             text: root.d-note;
-                            color: #7a7a92;
+                            color: Theme.ink-4;
                             font-size: 11px;
                             wrap: word-wrap;
                         }
@@ -1669,14 +1693,14 @@ component TagPage inherits Rectangle {
                     spacing: 8px;
                     Text {
                         text: "曲目 · 单击一行看左侧标签";
-                        color: #6a6a80;
+                        color: Theme.ink-4;
                         font-size: 12px;
                         vertical-alignment: center;
                     }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
                     Text {
                         text: "已勾选 " + root.checked-count;
-                        color: root.checked-count > 0 ? #b4a6ff : #5a5a70;
+                        color: root.checked-count > 0 ? #b4a6ff : Theme.ink-4;
                         font-size: 12px;
                         vertical-alignment: center;
                     }
@@ -1715,10 +1739,10 @@ component TagPage inherits Rectangle {
                         checked: root.checked-count > 0 && root.checked-count >= root.total;
                         toggled => { root.check-all-toggled(); }
                     }
-                    Text { x: 26px; width: 26px; text: "#"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
-                    Text { x: 102px; width: Math.max(60px, parent.width - 102px - 196px); text: "标题"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
-                    Text { x: parent.width - 196px; width: 54px; text: "时长"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
-                    Text { x: parent.width - 134px; width: 130px; text: "修改时间"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                    Text { x: 26px; width: 26px; text: "#"; color: Theme.ink-4; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                    Text { x: 102px; width: Math.max(60px, parent.width - 102px - 196px); text: "标题"; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; }
+                    Text { x: parent.width - 196px; width: 54px; text: "时长"; color: Theme.ink-4; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                    Text { x: parent.width - 134px; width: 130px; text: "修改时间"; color: Theme.ink-4; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
                 }
 
                 Rectangle {
@@ -1738,7 +1762,7 @@ component TagPage inherits Rectangle {
                             height: 52px;
                             border-radius: 8px;
                             background: tag_hover.has-hover
-                                ? #ffffff0d
+                                ? Theme.line-2
                                 : (row.is-current ? #8b7cff1a
                                 : (root.sel-index == root.start + i ? #8b7cff2e : transparent));
 
@@ -1775,7 +1799,7 @@ component TagPage inherits Rectangle {
                                 width: 26px;
                                 height: 100%;
                                 text: root.start + i + 1;
-                                color: row.is-current ? #b4a6ff : #5a5a70;
+                                color: row.is-current ? #b4a6ff : Theme.ink-4;
                                 font-size: 12px;
                                 horizontal-alignment: end;
                                 vertical-alignment: center;
@@ -1787,7 +1811,7 @@ component TagPage inherits Rectangle {
                                 width: 38px;
                                 height: 38px;
                                 border-radius: 8px;
-                                background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                                background: @linear-gradient(150deg, Theme.surface-2 0%, Theme.surface-2 100%);
                                 clip: true;
                                 Image {
                                     source: row.cover;
@@ -1803,7 +1827,7 @@ component TagPage inherits Rectangle {
                                 width: Math.max(60px, view.width - 102px - 196px);
                                 height: 18px;
                                 text: row.title;
-                                color: row.is-current ? #c9b9ff : #f0f0f5;
+                                color: row.is-current ? Theme.accent-text : Theme.ink;
                                 font-size: 14px;
                                 overflow: elide;
                                 wrap: no-wrap;
@@ -1814,7 +1838,7 @@ component TagPage inherits Rectangle {
                                 width: Math.max(60px, view.width - 102px - 196px);
                                 height: 16px;
                                 text: row.sub;
-                                color: #7a7a92;
+                                color: Theme.ink-4;
                                 font-size: 12px;
                                 overflow: elide;
                                 wrap: no-wrap;
@@ -1826,7 +1850,7 @@ component TagPage inherits Rectangle {
                                 width: 54px;
                                 height: 100%;
                                 text: row.duration-text;
-                                color: #6a6a80;
+                                color: Theme.ink-4;
                                 font-size: 12px;
                                 horizontal-alignment: end;
                                 vertical-alignment: center;
@@ -1837,7 +1861,7 @@ component TagPage inherits Rectangle {
                                 width: 130px;
                                 height: 100%;
                                 text: row.mtime-text;
-                                color: #6a6a80;
+                                color: Theme.ink-4;
                                 font-size: 12px;
                                 horizontal-alignment: end;
                                 vertical-alignment: center;
@@ -1901,7 +1925,7 @@ component TagPage inherits Rectangle {
             border-radius: 14px;
             background: #17161f;
             border-width: 1px;
-            border-color: #ffffff1f;
+            border-color: Theme.line;
             clip: true;
 
             VerticalLayout {
@@ -1916,21 +1940,21 @@ component TagPage inherits Rectangle {
                     spacing: 10px;
                     Text {
                         text: "选择匹配结果";
-                        color: #f0f0f5;
+                        color: Theme.ink;
                         font-size: 16px;
                         font-weight: 700;
                         vertical-alignment: center;
                     }
                     Text {
                         text: root.cand-items.length + " 条候选 · 按匹配度排序";
-                        color: #7a7a92;
+                        color: Theme.ink-4;
                         font-size: 12px;
                         vertical-alignment: center;
                     }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
                     Text {
                         text: "双击某一行可直接确定";
-                        color: #5a5a70;
+                        color: Theme.ink-4;
                         font-size: 12px;
                         vertical-alignment: center;
                     }
@@ -1945,12 +1969,12 @@ component TagPage inherits Rectangle {
                         padding-right: 8px;
                         spacing: 10px;
                         Rectangle { width: 36px; height: 1px; background: transparent; }
-                        Text { horizontal-stretch: 1; text: "标题"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
-                        Text { width: 132px; text: "艺人"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
-                        Text { width: 132px; text: "专辑"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
-                        Text { width: 50px; text: "时长"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
-                        Text { width: 62px; text: "匹配度"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
-                        Text { width: 72px; text: "来源"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                        Text { horizontal-stretch: 1; text: "标题"; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; }
+                        Text { width: 132px; text: "艺人"; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; }
+                        Text { width: 132px; text: "专辑"; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; }
+                        Text { width: 50px; text: "时长"; color: Theme.ink-4; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                        Text { width: 62px; text: "匹配度"; color: Theme.ink-4; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                        Text { width: 72px; text: "来源"; color: Theme.ink-4; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
                     }
                 }
 
@@ -1969,7 +1993,7 @@ component TagPage inherits Rectangle {
                             width: cand-view.width;
                             height: 48px;
                             border-radius: 8px;
-                            background: root.cand-sel == i ? #8b7cff2e : (cand-hover.has-hover ? #ffffff0d : transparent);
+                            background: root.cand-sel == i ? #8b7cff2e : (cand-hover.has-hover ? Theme.line-2 : transparent);
                             border-width: 1px;
                             border-color: root.cand-sel == i ? #8b7cff66 : transparent;
 
@@ -1992,7 +2016,7 @@ component TagPage inherits Rectangle {
                                     width: 36px;
                                     height: 36px;
                                     border-radius: 6px;
-                                    background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                                    background: @linear-gradient(150deg, Theme.surface-2 0%, Theme.surface-2 100%);
                                     clip: true;
                                     if item.has-cover : Image {
                                         width: 100%;
@@ -2004,26 +2028,26 @@ component TagPage inherits Rectangle {
                                         width: 100%;
                                         height: 100%;
                                         text: "无";
-                                        color: #5a5a70;
+                                        color: Theme.ink-4;
                                         font-size: 10px;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }
                                 }
-                                Text { horizontal-stretch: 1; text: item.title; color: #f0f0f5; font-size: 13px; vertical-alignment: center; overflow: elide; }
-                                Text { width: 132px; text: item.artist; color: #b8b8c8; font-size: 12px; vertical-alignment: center; overflow: elide; }
-                                Text { width: 132px; text: item.album; color: #7a7a92; font-size: 12px; vertical-alignment: center; overflow: elide; }
-                                Text { width: 50px; text: item.duration; color: #6a6a80; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                                Text { horizontal-stretch: 1; text: item.title; color: Theme.ink; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                                Text { width: 132px; text: item.artist; color: Theme.ink-2; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                Text { width: 132px; text: item.album; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                Text { width: 50px; text: item.duration; color: Theme.ink-4; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
                                 Text {
                                     width: 62px;
                                     text: item.score;
-                                    color: item.score-value >= 0.8 ? #7bd88f : (item.score-value >= 0.6 ? #ffcc80 : #9a9ab0);
+                                    color: item.score-value >= 0.8 ? #7bd88f : (item.score-value >= 0.6 ? #ffcc80 : Theme.ink-3);
                                     font-size: 12px;
                                     font-weight: 600;
                                     horizontal-alignment: end;
                                     vertical-alignment: center;
                                 }
-                                Text { width: 72px; text: item.source; color: #8f8fa8; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; overflow: elide; }
+                                Text { width: 72px; text: item.source; color: Theme.ink-3; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; overflow: elide; }
                             }
                         }
                     }
@@ -2031,7 +2055,7 @@ component TagPage inherits Rectangle {
                         width: 100%;
                         height: 100%;
                         text: "没有候选";
-                        color: #5a5a70;
+                        color: Theme.ink-4;
                         font-size: 13px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -2043,7 +2067,7 @@ component TagPage inherits Rectangle {
                     spacing: 8px;
                     Text {
                         text: "标签项、封面、歌词都取自你选中的这条候选；确定后只进内存";
-                        color: #6a6a80;
+                        color: Theme.ink-4;
                         font-size: 12px;
                         vertical-alignment: center;
                     }
@@ -2148,56 +2172,56 @@ component StatsPage inherits Rectangle {
                     horizontal-stretch: 1;
                     height: 76px;
                     border-radius: 16px;
-                    background: #12121a;
+                    background: Theme.surface;
                     border-width: 1px;
-                    border-color: #ffffff12;
+                    border-color: Theme.line;
                     VerticalLayout {
                         padding: 12px;
                         spacing: 4px;
-                        Text { text: "总收听时长"; color: #7a7a92; font-size: 12px; }
-                        Text { text: root.total-duration; color: #f0f0f5; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
+                        Text { text: "总收听时长"; color: Theme.ink-4; font-size: 12px; }
+                        Text { text: root.total-duration; color: Theme.ink; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
                     }
                 }
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 76px;
                     border-radius: 16px;
-                    background: #12121a;
+                    background: Theme.surface;
                     border-width: 1px;
-                    border-color: #ffffff12;
+                    border-color: Theme.line;
                     VerticalLayout {
                         padding: 12px;
                         spacing: 4px;
-                        Text { text: "总播放次数"; color: #7a7a92; font-size: 12px; }
-                        Text { text: root.total-plays + " 次"; color: #f0f0f5; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
+                        Text { text: "总播放次数"; color: Theme.ink-4; font-size: 12px; }
+                        Text { text: root.total-plays + " 次"; color: Theme.ink; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
                     }
                 }
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 76px;
                     border-radius: 16px;
-                    background: #12121a;
+                    background: Theme.surface;
                     border-width: 1px;
-                    border-color: #ffffff12;
+                    border-color: Theme.line;
                     VerticalLayout {
                         padding: 12px;
                         spacing: 4px;
-                        Text { text: "平均每次"; color: #7a7a92; font-size: 12px; }
-                        Text { text: root.avg-duration; color: #f0f0f5; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
+                        Text { text: "平均每次"; color: Theme.ink-4; font-size: 12px; }
+                        Text { text: root.avg-duration; color: Theme.ink; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
                     }
                 }
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 76px;
                     border-radius: 16px;
-                    background: #12121a;
+                    background: Theme.surface;
                     border-width: 1px;
-                    border-color: #ffffff12;
+                    border-color: Theme.line;
                     VerticalLayout {
                         padding: 12px;
                         spacing: 4px;
-                        Text { text: "完整播放"; color: #7a7a92; font-size: 12px; }
-                        Text { text: root.completed-text; color: #c9b9ff; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
+                        Text { text: "完整播放"; color: Theme.ink-4; font-size: 12px; }
+                        Text { text: root.completed-text; color: Theme.accent-text; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
                     }
                 }
             }
@@ -2206,7 +2230,7 @@ component StatsPage inherits Rectangle {
             Rectangle {
                 height: 66px;
                 border-radius: 16px;
-                background: #12121a;
+                background: Theme.surface;
                 border-width: 1px;
                 border-color: #8b7cff33;
 
@@ -2227,7 +2251,7 @@ component StatsPage inherits Rectangle {
                     width: 260px;
                     height: 16px;
                     text: "这些曲目累计收听 " + root.p90-time;
-                    color: #7a7a92;
+                    color: Theme.ink-4;
                     font-size: 11px;
                     vertical-alignment: center;
                     overflow: elide;
@@ -2238,7 +2262,7 @@ component StatsPage inherits Rectangle {
                     width: 144px;
                     height: 26px;
                     text: root.p90-count + " 首";
-                    color: #f0f0f5;
+                    color: Theme.ink;
                     font-size: 22px;
                     font-weight: 700;
                     horizontal-alignment: right;
@@ -2261,9 +2285,9 @@ component StatsPage inherits Rectangle {
             Rectangle {
                 height: 470px;
                 border-radius: 16px;
-                background: #12121a;
+                background: Theme.surface;
                 border-width: 1px;
-                border-color: #ffffff12;
+                border-color: Theme.line;
 
                 VerticalLayout {
                     padding: 16px;
@@ -2274,7 +2298,7 @@ component StatsPage inherits Rectangle {
                         spacing: 10px;
                         Text {
                             text: "收听热力";
-                            color: #f0f0f5;
+                            color: Theme.ink;
                             font-size: 16px;
                             font-weight: 600;
                             vertical-alignment: center;
@@ -2283,7 +2307,7 @@ component StatsPage inherits Rectangle {
                         Text {
                             text: root.heat-tip;
                             horizontal-stretch: 1;
-                            color: root.heat-hover >= 0 ? #d8d0ff : #6a6a80;
+                            color: root.heat-hover >= 0 ? #d8d0ff : Theme.ink-4;
                             font-size: 12px;
                             font-weight: root.heat-hover >= 0 ? 600 : 400;
                             horizontal-alignment: right;
@@ -2323,7 +2347,7 @@ component StatsPage inherits Rectangle {
                         }
                         Text {
                             text: root.heat-period;
-                            color: #c9c3e0;
+                            color: Theme.ink-2;
                             font-size: 12px;
                             font-weight: 600;
                             vertical-alignment: center;
@@ -2362,7 +2386,7 @@ component StatsPage inherits Rectangle {
                                 x: t.col * root.heat-step;
                                 width: root.heat-gran == 2 ? 44px : root.heat-cell-px;
                                 text: t.label;
-                                color: #5a5a70;
+                                color: Theme.ink-4;
                                 font-size: 10px;
                                 horizontal-alignment: root.heat-gran == 2 ? left : center;
                                 vertical-alignment: center;
@@ -2395,7 +2419,7 @@ component StatsPage inherits Rectangle {
                                 width: root.heat-cell-px;
                                 height: root.heat-cell-px;
                                 border-radius: root.heat-gran == 2 ? 2px : (root.heat-gran == 1 ? 8px : 10px);
-                                background: cell.level <= 0 ? #ffffff0a
+                                background: cell.level <= 0 ? Theme.line-2
                                     : cell.level == 1 ? #3a3160
                                     : cell.level == 2 ? #5a4aa6
                                     : cell.level == 3 ? #8574e8
@@ -2436,15 +2460,15 @@ component StatsPage inherits Rectangle {
                     HorizontalLayout {
                         height: 14px;
                         spacing: 4px;
-                        Text { text: root.heat-legend; color: #5a5a70; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                        Text { text: root.heat-legend; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; overflow: elide; }
                         Rectangle { horizontal-stretch: 1; }
-                        Text { text: "少"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
-                        Rectangle { width: 10px; height: 10px; border-radius: 2px; background: #ffffff0a; }
+                        Text { text: "少"; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; }
+                        Rectangle { width: 10px; height: 10px; border-radius: 2px; background: Theme.line-2; }
                         Rectangle { width: 10px; height: 10px; border-radius: 2px; background: #3a3160; }
                         Rectangle { width: 10px; height: 10px; border-radius: 2px; background: #5a4aa6; }
                         Rectangle { width: 10px; height: 10px; border-radius: 2px; background: #8574e8; }
                         Rectangle { width: 10px; height: 10px; border-radius: 2px; background: #b4a6ff; }
-                        Text { text: "多"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                        Text { text: "多"; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; }
                     }
                 }
             }
@@ -2453,9 +2477,9 @@ component StatsPage inherits Rectangle {
             Rectangle {
                 height: 464px;
                 border-radius: 16px;
-            background: #12121a;
+            background: Theme.surface;
             border-width: 1px;
-            border-color: #ffffff12;
+            border-color: Theme.line;
 
             VerticalLayout {
                 padding: 16px;
@@ -2464,9 +2488,9 @@ component StatsPage inherits Rectangle {
                 HorizontalLayout {
                     height: 28px;
                     spacing: 8px;
-                    Text { text: "收听最多"; color: #f0f0f5; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: "收听最多"; color: Theme.ink; font-size: 16px; font-weight: 600; vertical-alignment: center; }
                     Rectangle { horizontal-stretch: 1; }
-                    Text { text: "Top 10"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                    Text { text: "Top 10"; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; }
                 }
                 Rectangle { height: 4px; background: transparent; }
 
@@ -2480,7 +2504,7 @@ component StatsPage inherits Rectangle {
                         width: parent.width;
                         height: 40px;
                         border-radius: 8px;
-                        background: top_touch.has-hover ? #ffffff0d : transparent;
+                        background: top_touch.has-hover ? Theme.line-2 : transparent;
 
                     top_touch := TouchArea {
                         clicked => { root.top-clicked(i); }
@@ -2492,7 +2516,7 @@ component StatsPage inherits Rectangle {
                         width: 20px;
                         height: 40px;
                         text: (i + 1);
-                        color: i < 3 ? #b4a6ff : #5a5a70;
+                        color: i < 3 ? #b4a6ff : Theme.ink-4;
                         font-size: 12px;
                         font-weight: i < 3 ? 700 : 400;
                         horizontal-alignment: center;
@@ -2505,10 +2529,10 @@ component StatsPage inherits Rectangle {
                         width: 34px;
                         height: 34px;
                         border-radius: 8px;
-                        background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                        background: @linear-gradient(150deg, Theme.surface-2 0%, Theme.surface-2 100%);
                         clip: true;
 
-                        if !t.has-cover : IMusic { x: 9px; y: 9px; icon-size: 16px; tint: #3f3f52; }
+                        if !t.has-cover : IMusic { x: 9px; y: 9px; icon-size: 16px; tint: Theme.line; }
                         Image { source: t.cover; width: 100%; height: 100%; image-fit: cover; }
                     }
 
@@ -2518,7 +2542,7 @@ component StatsPage inherits Rectangle {
                         width: parent.width - 190px;
                         height: 18px;
                         text: t.title;
-                        color: #f0f0f5;
+                        color: Theme.ink;
                         font-size: 14px;
                         overflow: elide;
                         wrap: no-wrap;
@@ -2529,7 +2553,7 @@ component StatsPage inherits Rectangle {
                         width: parent.width - 190px;
                         height: 16px;
                         text: t.artist;
-                        color: #7a7a92;
+                        color: Theme.ink-4;
                         font-size: 12px;
                         overflow: elide;
                         wrap: no-wrap;
@@ -2540,7 +2564,7 @@ component StatsPage inherits Rectangle {
                         width: 54px;
                         height: 40px;
                         text: t.plays + " 次";
-                        color: #9a9ab0;
+                        color: Theme.ink-3;
                         font-size: 12px;
                         horizontal-alignment: right;
                         vertical-alignment: center;
@@ -2551,7 +2575,7 @@ component StatsPage inherits Rectangle {
                         width: 54px;
                         height: 40px;
                         text: t.dur;
-                        color: #6a6a80;
+                        color: Theme.ink-4;
                         font-size: 12px;
                         horizontal-alignment: right;
                         vertical-alignment: center;
@@ -2564,7 +2588,7 @@ component StatsPage inherits Rectangle {
                     background: transparent;
                     Text {
                         text: "还没有收听记录，播放几首再来看看";
-                        color: #5a5a70;
+                        color: Theme.ink-4;
                         font-size: 12px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -2629,9 +2653,9 @@ component MiniBar inherits Rectangle {
         width: 96px;
         height: 96px;
         border-radius: 10px;
-        background: @linear-gradient(160deg, #2a1b4d 0%, #1b1b23 80%);
+        background: @linear-gradient(160deg, #2a1b4d 0%, Theme.surface-2 80%);
         clip: true;
-        IMusic { x: 33px; y: 33px; icon-size: 30px; tint: #3a3a48; }
+        IMusic { x: 33px; y: 33px; icon-size: 30px; tint: Theme.line; }
         Image {
             source: root.art;
             width: 100%;
@@ -2647,7 +2671,7 @@ component MiniBar inherits Rectangle {
         width: parent.width - 132px;
         height: 18px;
         text: root.title;
-        color: #e8e8f2;
+        color: Theme.ink-2;
         font-size: 14px;
         font-weight: 600;
         overflow: elide;
@@ -2660,7 +2684,7 @@ component MiniBar inherits Rectangle {
         width: parent.width - 132px;
         height: 15px;
         text: root.artist;
-        color: #8b8ba4;
+        color: Theme.ink-3;
         font-size: 11px;
         overflow: elide;
         wrap: no-wrap;
@@ -2674,7 +2698,7 @@ component MiniBar inherits Rectangle {
         width: parent.width - 132px;
         height: 3px;
         border-radius: 2px;
-        background: #26262f;
+        background: Theme.surface-2;
     }
     Rectangle {
         x: 120px;
@@ -2688,7 +2712,7 @@ component MiniBar inherits Rectangle {
         x: 120px;
         y: 72px;
         text: root.pos-text;
-        color: #6f6f84;
+        color: Theme.ink-3;
         font-size: 9px;
     }
     Text {
@@ -2696,7 +2720,7 @@ component MiniBar inherits Rectangle {
         y: 72px;
         width: 40px;
         text: root.dur-text;
-        color: #6f6f84;
+        color: Theme.ink-3;
         font-size: 9px;
         horizontal-alignment: right;
     }
@@ -2708,8 +2732,8 @@ component MiniBar inherits Rectangle {
         width: 28px;
         height: 26px;
         border-radius: 13px;
-        background: mb_prev.has-hover ? #ffffff12 : transparent;
-        IPrev { x: 4px; y: 4px; icon-size: 18px; tint: #d0d0de; }
+        background: mb_prev.has-hover ? Theme.line : transparent;
+        IPrev { x: 4px; y: 4px; icon-size: 18px; tint: Theme.ink-2; }
         mb_prev := TouchArea { clicked => { root.prev(); } }
     }
     Rectangle {
@@ -2733,8 +2757,8 @@ component MiniBar inherits Rectangle {
         width: 28px;
         height: 26px;
         border-radius: 13px;
-        background: mb_next.has-hover ? #ffffff12 : transparent;
-        INext { x: 4px; y: 4px; icon-size: 18px; tint: #d0d0de; }
+        background: mb_next.has-hover ? Theme.line : transparent;
+        INext { x: 4px; y: 4px; icon-size: 18px; tint: Theme.ink-2; }
         mb_next := TouchArea { clicked => { root.next(); } }
     }
     // 展开：回到主窗口尺寸与位置（纯图标，不显示文字）
@@ -2745,13 +2769,13 @@ component MiniBar inherits Rectangle {
         height: 26px;
         border-radius: 13px;
         border-width: 1px;
-        border-color: mb_expand.has-hover ? #ffffff29 : #ffffff14;
-        background: mb_expand.has-hover ? #ffffff0d : transparent;
+        border-color: mb_expand.has-hover ? Theme.line : Theme.line;
+        background: mb_expand.has-hover ? Theme.line-2 : transparent;
         IExpand {
             x: 5px;
             y: 4px;
             icon-size: 18px;
-            tint: mb_expand.has-hover ? #f0f0f5 : #9a9ab0;
+            tint: mb_expand.has-hover ? Theme.ink : Theme.ink-3;
         }
         mb_expand := TouchArea { clicked => { root.expand(); } }
     }
@@ -2773,7 +2797,7 @@ component FieldBox inherits Rectangle {
         width: 100%;
         height: 15px;
         text: root.label;
-        color: #6d6d82;
+        color: Theme.ink-4;
         font-size: 11px;
     }
     Rectangle {
@@ -2781,9 +2805,9 @@ component FieldBox inherits Rectangle {
         width: 100%;
         height: 32px;
         border-radius: 8px;
-        background: #0f0f15;
+        background: Theme.surface;
         border-width: 1px;
-        border-color: #2c2c3a;
+        border-color: Theme.surface-2;
 
         TextInput {
             x: 10px;
@@ -2791,7 +2815,7 @@ component FieldBox inherits Rectangle {
             width: parent.width - 20px;
             height: 100%;
             text <=> root.value;
-            color: #e8e8f2;
+            color: Theme.ink-2;
             font-size: 13px;
             single-line: true;
         }
@@ -2833,16 +2857,16 @@ component TagEditor inherits Rectangle {
         width: 820px;
         height: 580px;
         border-radius: 14px;
-        background: #16161d;
+        background: Theme.surface-2;
         border-width: 1px;
-        border-color: #2c2c3a;
+        border-color: Theme.surface-2;
 
         Text {
             x: 22px;
             y: 18px;
             height: 22px;
             text: "曲目标签";
-            color: #f0f0f7;
+            color: Theme.ink;
             font-size: 16px;
             font-weight: 700;
             vertical-alignment: center;
@@ -2853,7 +2877,7 @@ component TagEditor inherits Rectangle {
             width: 570px;
             height: 22px;
             text: root.file;
-            color: #6d6d82;
+            color: Theme.ink-4;
             font-size: 11px;
             overflow: elide;
             wrap: no-wrap;
@@ -2865,12 +2889,12 @@ component TagEditor inherits Rectangle {
             width: 30px;
             height: 30px;
             border-radius: 15px;
-            background: te_close.has-hover ? #ffffff12 : transparent;
+            background: te_close.has-hover ? Theme.line : transparent;
             HorizontalLayout {
                 width: 100%;
                 height: 100%;
                 alignment: center;
-                IClose { icon-size: 15px; tint: te_close.has-hover ? #e2e2f2 : #8b8ba4; }
+                IClose { icon-size: 15px; tint: te_close.has-hover ? Theme.ink-2 : Theme.ink-3; }
             }
             te_close := TouchArea { clicked => { root.close(); } }
         }
@@ -2888,7 +2912,7 @@ component TagEditor inherits Rectangle {
             width: 330px;
             height: 120px;
             text: "写回会先在同目录 .yotium_backup 里留一份备份（每个文件只留一份），再原子替换原文件。正在播放的文件不允许写入。";
-            color: #5f5f76;
+            color: Theme.ink-4;
             font-size: 11px;
             wrap: word-wrap;
         }
@@ -2904,9 +2928,9 @@ component TagEditor inherits Rectangle {
             width: 422px;
             height: 380px;
             border-radius: 10px;
-            background: #0f0f15;
+            background: Theme.surface;
             border-width: 1px;
-            border-color: #24242f;
+            border-color: Theme.surface-2;
             clip: true;
 
             Text {
@@ -2914,7 +2938,7 @@ component TagEditor inherits Rectangle {
                 y: 8px;
                 width: parent.width - 24px;
                 text: root.has-lyrics ? "" : "（没有内嵌歌词）";
-                color: #4f4f63;
+                color: Theme.ink-4;
                 font-size: 12px;
             }
             Flickable {
@@ -2930,7 +2954,7 @@ component TagEditor inherits Rectangle {
                     y: 8px;
                     width: parent.width - 24px;
                     text: root.lyrics;
-                    color: #c8c8d8;
+                    color: Theme.ink-2;
                     font-size: 12px;
                     wrap: word-wrap;
                 }
@@ -2957,9 +2981,9 @@ component TagEditor inherits Rectangle {
                 width: 180px;
                 height: 180px;
                 border-radius: 10px;
-                background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                background: @linear-gradient(150deg, Theme.surface-2 0%, Theme.surface-2 100%);
                 clip: true;
-                IMusic { x: 70px; y: 70px; icon-size: 40px; tint: #3a3a48; }
+                IMusic { x: 70px; y: 70px; icon-size: 40px; tint: Theme.line; }
                 Image {
                     source: root.art;
                     width: 100%;
@@ -2975,7 +2999,7 @@ component TagEditor inherits Rectangle {
                 width: 210px;
                 height: 60px;
                 text: root.has-cover ? "当前为内嵌封面，写回后立即生效。" : "当前没有内嵌封面。";
-                color: #6d6d82;
+                color: Theme.ink-4;
                 font-size: 11px;
                 wrap: word-wrap;
             }
@@ -2985,7 +3009,7 @@ component TagEditor inherits Rectangle {
                 width: 422px;
                 height: 80px;
                 text: "支持 JPG / PNG。替换会清掉原有全部图片，只保留一张正面封面。";
-                color: #4f4f63;
+                color: Theme.ink-4;
                 font-size: 11px;
                 wrap: word-wrap;
             }
@@ -3004,7 +3028,7 @@ component TagEditor inherits Rectangle {
                 width: 422px;
                 height: 44px;
                 text: "按当前标签检索，标签不准时可在下一步改检索词再搜。所有请求都受设置页的源开关控制。";
-                color: #6d6d82;
+                color: Theme.ink-4;
                 font-size: 11px;
                 wrap: word-wrap;
             }
@@ -3016,7 +3040,7 @@ component TagEditor inherits Rectangle {
                 width: 422px;
                 height: 40px;
                 text: "歌词来自 LRCLIB，封面来自 iTunes（优先）或 Cover Art Archive。";
-                color: #4f4f63;
+                color: Theme.ink-4;
                 font-size: 11px;
                 wrap: word-wrap;
             }
@@ -3067,7 +3091,7 @@ component LyricsEditor inherits Rectangle {
     callback save();
 
     visible: open;
-    background: #0b0b11;
+    background: Theme.app-bg;
 
     // 顶部：返回 + 曲名/文件 + 来源切换 + 保存
     Rectangle {
@@ -3075,13 +3099,13 @@ component LyricsEditor inherits Rectangle {
         y: 0;
         width: parent.width;
         height: 64px;
-        background: #0f0f17;
+        background: Theme.surface;
 
         Rectangle {
             y: parent.height - 1px;
             width: parent.width;
             height: 1px;
-            background: #ffffff12;
+            background: Theme.line;
         }
 
         HorizontalLayout {
@@ -3101,7 +3125,7 @@ component LyricsEditor inherits Rectangle {
                     y: 9px;
                     height: 22px;
                     text: "歌词 · " + root.song-title;
-                    color: #f0f0f6;
+                    color: Theme.ink;
                     font-size: 16px;
                     font-weight: 700;
                     vertical-alignment: center;
@@ -3112,7 +3136,7 @@ component LyricsEditor inherits Rectangle {
                     width: parent.width;
                     height: 16px;
                     text: root.file;
-                    color: #6a6a80;
+                    color: Theme.ink-4;
                     font-size: 11px;
                     overflow: elide;
                     wrap: no-wrap;
@@ -3144,7 +3168,7 @@ component LyricsEditor inherits Rectangle {
         y: 76px;
         height: 16px;
         text: root.synced ? "时间轴" : "时间轴（可留空）";
-        color: #5f5f76;
+        color: Theme.ink-4;
         font-size: 11px;
         vertical-alignment: center;
     }
@@ -3153,7 +3177,7 @@ component LyricsEditor inherits Rectangle {
         y: 76px;
         height: 16px;
         text: "歌词内容";
-        color: #5f5f76;
+        color: Theme.ink-4;
         font-size: 11px;
         vertical-alignment: center;
     }
@@ -3176,7 +3200,7 @@ component LyricsEditor inherits Rectangle {
             for line[i] in root.lines : Rectangle {
                 height: 40px;
                 border-radius: 8px;
-                background: #ffffff05;
+                background: Theme.line-2;
 
                 HorizontalLayout {
                     width: parent.width;
@@ -3189,9 +3213,9 @@ component LyricsEditor inherits Rectangle {
                         width: 108px;
                         height: 26px;
                         border-radius: 6px;
-                        background: #ffffff08;
+                        background: Theme.line-2;
                         border-width: 1px;
-                        border-color: #ffffff10;
+                        border-color: Theme.line-2;
 
                         TextInput {
                             x: 6px;
@@ -3199,7 +3223,7 @@ component LyricsEditor inherits Rectangle {
                             width: parent.width - 12px;
                             height: 100%;
                             text: line.ts;
-                            color: #8f8fa8;
+                            color: Theme.ink-3;
                             font-size: 11px;
                             single-line: true;
                             vertical-alignment: center;
@@ -3211,7 +3235,7 @@ component LyricsEditor inherits Rectangle {
                         horizontal-stretch: 1;
                         height: 100%;
                         text: line.text;
-                        color: #e8e8f2;
+                        color: Theme.ink-2;
                         font-size: 14px;
                         single-line: true;
                         vertical-alignment: center;
@@ -3228,7 +3252,7 @@ component LyricsEditor inherits Rectangle {
                             x: 5px;
                             y: 5px;
                             icon-size: 16px;
-                            tint: rm.has-hover ? #ff9a9a : #6a6a80;
+                            tint: rm.has-hover ? #ff9a9a : Theme.ink-4;
                         }
                         rm := TouchArea {
                             clicked => { root.line-removed(i); }
@@ -3245,13 +3269,13 @@ component LyricsEditor inherits Rectangle {
         y: parent.height - 56px;
         width: parent.width;
         height: 56px;
-        background: #0f0f17;
+        background: Theme.surface;
 
         Rectangle {
             y: 0;
             width: parent.width;
             height: 1px;
-            background: #ffffff12;
+            background: Theme.line;
         }
 
         HorizontalLayout {
@@ -3277,7 +3301,7 @@ component LyricsEditor inherits Rectangle {
             }
             Text {
                 text: root.mode == 0 ? "保存写入内嵌标签" : "保存写入同目录 .lrc（不动内嵌）";
-                color: #5f5f76;
+                color: Theme.ink-4;
                 font-size: 11px;
                 vertical-alignment: center;
             }
@@ -3310,15 +3334,15 @@ component LyricsPicker inherits Rectangle {
         width: 820px;
         height: 580px;
         border-radius: 14px;
-        background: #16161d;
+        background: Theme.surface-2;
         border-width: 1px;
-        border-color: #2c2c3a;
+        border-color: Theme.surface-2;
 
         Text {
             x: 22px;
             y: 18px;
             text: "在线歌词（LRCLIB）";
-            color: #f0f0f7;
+            color: Theme.ink;
             font-size: 16px;
             font-weight: 700;
         }
@@ -3328,12 +3352,12 @@ component LyricsPicker inherits Rectangle {
             width: 30px;
             height: 30px;
             border-radius: 15px;
-            background: lp_close.has-hover ? #ffffff12 : transparent;
+            background: lp_close.has-hover ? Theme.line : transparent;
             HorizontalLayout {
                 width: 100%;
                 height: 100%;
                 alignment: center;
-                IClose { icon-size: 15px; tint: #8b8ba4; }
+                IClose { icon-size: 15px; tint: Theme.ink-3; }
             }
             lp_close := TouchArea { clicked => { root.close(); } }
         }
@@ -3359,9 +3383,9 @@ component LyricsPicker inherits Rectangle {
             width: 380px;
             height: 356px;
             border-radius: 10px;
-            background: #0f0f15;
+            background: Theme.surface;
             border-width: 1px;
-            border-color: #24242f;
+            border-color: Theme.surface-2;
             clip: true;
 
             Flickable {
@@ -3386,7 +3410,7 @@ component LyricsPicker inherits Rectangle {
                         width: parent.width - 130px;
                         height: 18px;
                         text: it.title;
-                        color: root.sel == i ? #d6c9ff : #dedee9;
+                        color: root.sel == i ? Theme.accent-text : Theme.ink-2;
                         font-size: 12px;
                         overflow: elide;
                         wrap: no-wrap;
@@ -3397,7 +3421,7 @@ component LyricsPicker inherits Rectangle {
                         width: parent.width - 130px;
                         height: 16px;
                         text: it.artist + (it.album == "" ? "" : " · " + it.album);
-                        color: #74748a;
+                        color: Theme.ink-3;
                         font-size: 11px;
                         overflow: elide;
                         wrap: no-wrap;
@@ -3408,7 +3432,7 @@ component LyricsPicker inherits Rectangle {
                         width: 50px;
                         height: 18px;
                         text: it.duration;
-                        color: #5f5f76;
+                        color: Theme.ink-4;
                         font-size: 11px;
                         horizontal-alignment: end;
                     }
@@ -3418,12 +3442,12 @@ component LyricsPicker inherits Rectangle {
                         width: 44px;
                         height: 18px;
                         border-radius: 9px;
-                        background: it.synced ? #2f2a52 : #1e1e28;
+                        background: it.synced ? #2f2a52 : Theme.surface-2;
                         border-width: 1px;
-                        border-color: it.synced ? #6c5ce7 : #2c2c3a;
+                        border-color: it.synced ? #6c5ce7 : Theme.surface-2;
                         Text {
                             text: it.synced ? "同步" : "纯文本";
-                            color: it.synced ? #c9b9ff : #6d6d82;
+                            color: it.synced ? Theme.accent-text : Theme.ink-4;
                             font-size: 9px;
                             width: 100%;
                             height: 100%;
@@ -3441,9 +3465,9 @@ component LyricsPicker inherits Rectangle {
             width: 380px;
             height: 356px;
             border-radius: 10px;
-            background: #0f0f15;
+            background: Theme.surface;
             border-width: 1px;
-            border-color: #24242f;
+            border-color: Theme.surface-2;
             clip: true;
 
             Text {
@@ -3451,7 +3475,7 @@ component LyricsPicker inherits Rectangle {
                 y: 8px;
                 width: parent.width - 24px;
                 text: root.preview == "" ? "（选中左侧候选后在这里预览）" : "";
-                color: #4f4f63;
+                color: Theme.ink-4;
                 font-size: 12px;
             }
             Flickable {
@@ -3467,7 +3491,7 @@ component LyricsPicker inherits Rectangle {
                     y: 8px;
                     width: parent.width - 24px;
                     text: root.preview;
-                    color: #c8c8d8;
+                    color: Theme.ink-2;
                     font-size: 12px;
                     wrap: word-wrap;
                 }
@@ -3515,15 +3539,15 @@ component CoverPicker inherits Rectangle {
         width: 820px;
         height: 580px;
         border-radius: 14px;
-        background: #16161d;
+        background: Theme.surface-2;
         border-width: 1px;
-        border-color: #2c2c3a;
+        border-color: Theme.surface-2;
 
         Text {
             x: 22px;
             y: 18px;
             text: "在线封面（iTunes / Cover Art Archive）";
-            color: #f0f0f7;
+            color: Theme.ink;
             font-size: 16px;
             font-weight: 700;
         }
@@ -3533,12 +3557,12 @@ component CoverPicker inherits Rectangle {
             width: 30px;
             height: 30px;
             border-radius: 15px;
-            background: cp_close.has-hover ? #ffffff12 : transparent;
+            background: cp_close.has-hover ? Theme.line : transparent;
             HorizontalLayout {
                 width: 100%;
                 height: 100%;
                 alignment: center;
-                IClose { icon-size: 15px; tint: #8b8ba4; }
+                IClose { icon-size: 15px; tint: Theme.ink-3; }
             }
             cp_close := TouchArea { clicked => { root.close(); } }
         }
@@ -3578,9 +3602,9 @@ component CoverPicker inherits Rectangle {
                     width: 180px;
                     height: 152px;
                     border-radius: 10px;
-                    background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                    background: @linear-gradient(150deg, Theme.surface-2 0%, Theme.surface-2 100%);
                     border-width: root.sel == i ? 2px : 1px;
-                    border-color: root.sel == i ? #6c5ce7 : #24242f;
+                    border-color: root.sel == i ? #6c5ce7 : Theme.surface-2;
                     clip: true;
 
                     Image {
@@ -3597,7 +3621,7 @@ component CoverPicker inherits Rectangle {
                         width: parent.width - 12px;
                         height: 20px;
                         text: it.label;
-                        color: root.sel == i ? #c9b9ff : #74748a;
+                        color: root.sel == i ? Theme.accent-text : Theme.ink-3;
                         font-size: 10px;
                         overflow: elide;
                         wrap: no-wrap;
@@ -3639,15 +3663,15 @@ component BatchPanel inherits Rectangle {
         width: 700px;
         height: 440px;
         border-radius: 14px;
-        background: #16161d;
+        background: Theme.surface-2;
         border-width: 1px;
-        border-color: #2c2c3a;
+        border-color: Theme.surface-2;
 
         Text {
             x: 24px;
             y: 20px;
             text: "批量歌词匹配";
-            color: #f0f0f7;
+            color: Theme.ink;
             font-size: 16px;
             font-weight: 700;
         }
@@ -3657,12 +3681,12 @@ component BatchPanel inherits Rectangle {
             width: 30px;
             height: 30px;
             border-radius: 15px;
-            background: bp_close.has-hover ? #ffffff12 : transparent;
+            background: bp_close.has-hover ? Theme.line : transparent;
             HorizontalLayout {
                 width: 100%;
                 height: 100%;
                 alignment: center;
-                IClose { icon-size: 15px; tint: #8b8ba4; }
+                IClose { icon-size: 15px; tint: Theme.ink-3; }
             }
             bp_close := TouchArea { clicked => { if (!root.running) { root.close(); } } }
         }
@@ -3673,7 +3697,7 @@ component BatchPanel inherits Rectangle {
             width: 640px;
             height: 40px;
             text: "对已勾选的曲目按同一规则检索 LRCLIB：标题 50% + 艺术家 30% + 时长 20%。低于阈值的只记为候选，不写入。正在播放的曲目自动跳过。";
-            color: #6d6d82;
+            color: Theme.ink-4;
             font-size: 11px;
             wrap: word-wrap;
         }
@@ -3702,7 +3726,7 @@ component BatchPanel inherits Rectangle {
             width: 60px;
             height: 20px;
             text: Math.round(root.threshold * 100) + "%";
-            color: #c9b9ff;
+            color: Theme.accent-text;
             font-size: 12px;
             vertical-alignment: center;
         }
@@ -3713,7 +3737,7 @@ component BatchPanel inherits Rectangle {
             width: 652px;
             height: 6px;
             border-radius: 3px;
-            background: #26262f;
+            background: Theme.surface-2;
         }
         Rectangle {
             x: 24px;
@@ -3761,14 +3785,14 @@ component MenuItem inherits Rectangle {
 
     height: 34px;
     border-radius: 6px;
-    background: mi_touch.has-hover ? #ffffff12 : transparent;
+    background: mi_touch.has-hover ? Theme.line : transparent;
 
     Text {
         x: 10px;
         width: parent.width - 20px;
         height: 100%;
         text: label;
-        color: danger ? #ff8fa8 : (mi_touch.has-hover ? #f0f0f5 : #c8c8d8);
+        color: danger ? #ff8fa8 : (mi_touch.has-hover ? Theme.ink : Theme.ink-2);
         font-size: 12px;
         vertical-alignment: center;
         overflow: elide;
@@ -3787,9 +3811,13 @@ export component AppWindow inherits Window {
     // 迷你窗内容只占 380×140，此时同步放宽，否则窗口压不小
     min-width: root.mini ? 380px : 1120px;
     min-height: root.mini ? 140px : 640px;
-    background: #0d0d11;
+    background: Theme.app-bg;
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 13px;
+
+    // 把设置里的主题灌进色板（0 暗紫 / 1 纯黑 / 2 浅色）
+    init => { Theme.mode = root.cfg-theme; }
+    changed cfg-theme => { Theme.mode = root.cfg-theme; }
 
     // 浏览列表（六个页面共用一份行窗口，切页时由 Rust 重灌）
     in-out property <[RowItem]> rows;
@@ -4210,14 +4238,14 @@ export component AppWindow inherits Window {
         y: 0;
         width: parent.width;
         height: 56px;
-        background: root.cfg-theme == 1 ? #050506 : #0f0f17;
+        background: root.cfg-theme == 1 ? #050506 : Theme.surface;
 
         // 1px 底部分隔线（替代整圈描边）
         Rectangle {
             y: parent.height - 1px;
             width: parent.width;
             height: 1px;
-            background: #ffffff12;
+            background: Theme.line;
         }
 
         // 空白区=拖拽区，先声明保证按钮点击优先。
@@ -4261,14 +4289,14 @@ export component AppWindow inherits Window {
             Text {
                 height: 28px;
                 text: "Yotium";
-                color: #f4f2ff;
+                color: Theme.ink;
                 font-family: "仓耳小丸子";
                 font-size: 22px;
                 letter-spacing: 0.5px;
                 vertical-alignment: center;
             }
             Rectangle { width: 4px; background: transparent; }
-            Rectangle { width: 1px; height: 16px; background: #ffffff14; }
+            Rectangle { width: 1px; height: 16px; background: Theme.line; }
 
             Rectangle { horizontal-stretch: 1; background: transparent; }
 
@@ -4297,13 +4325,13 @@ export component AppWindow inherits Window {
         y: 56px;
         width: 200px;
         height: parent.height - 56px - 102px;
-        background: root.cfg-theme == 1 ? #030304 : #0d0d14;
+        background: root.cfg-theme == 1 ? #030304 : Theme.surface;
 
         Rectangle {
             x: parent.width - 1px;
             width: 1px;
             height: parent.height;
-            background: #ffffff0d;
+            background: Theme.line-2;
         }
 
         VerticalLayout {
@@ -4372,7 +4400,7 @@ export component AppWindow inherits Window {
         y: root.focus-mode ? 0px : 56px;
         width: root.focus-mode ? parent.width : parent.width - 200px;
         height: parent.height - (root.focus-mode ? 0px : 56px) - 102px;
-        background: root.cfg-theme == 1 ? #000000 : #0b0b10;
+        background: root.cfg-theme == 1 ? #000000 : Theme.app-bg;
         clip: true;
 
         // ===== 0 曲库 =====
@@ -4578,10 +4606,10 @@ export component AppWindow inherits Window {
                     height: 36px;
                     spacing: 10px;
                     alignment: start;
-                    Text { text: "搜索"; color: #f0f0f5; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; vertical-alignment: center; }
+                    Text { text: "搜索"; color: Theme.ink; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; vertical-alignment: center; }
                     Text {
                         text: root.rows-total + " 条结果";
-                        color: #7a7a92;
+                        color: Theme.ink-4;
                         font-size: 12px;
                         vertical-alignment: center;
                     }
@@ -4603,19 +4631,19 @@ export component AppWindow inherits Window {
                     border-radius: 999px;
                     background: #14141c;
                     border-width: 1px;
-                    border-color: #ffffff14;
+                    border-color: Theme.line;
 
                     HorizontalLayout {
                         padding-left: 16px;
                         padding-right: 16px;
                         spacing: 10px;
-                        ISearch { icon-size: 16px; tint: #6a6a80; }
+                        ISearch { icon-size: 16px; tint: Theme.ink-4; }
                         // 用 TextInput：LineEdit 自带内框，会在胶囊里再套一层方框
                         TextInput {
                             horizontal-stretch: 1;
                             height: 28px;
                             text <=> root.search-query;
-                            color: #e9e3ff;
+                            color: Theme.ink-2;
                             font-size: 12px;
                             single-line: true;
                             vertical-alignment: center;
@@ -4625,7 +4653,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             height: 28px;
                             text: "标题 / 艺人 / 专辑，空格分词";
-                            color: #5a5a70;
+                            color: Theme.ink-4;
                             font-size: 12px;
                             vertical-alignment: center;
                             overflow: elide;
@@ -4636,10 +4664,10 @@ export component AppWindow inherits Window {
                 Rectangle {
                     height: 26px;
                     background: transparent;
-                    Text { x: 10px; width: 34px; text: "#"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
-                    Text { x: 106px; text: "标题"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
-                    Text { x: (106px + (parent.width - 176px)) / 2 - 90px; width: 180px; text: "专辑"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
-                    Text { x: parent.width - 176px; width: 58px; text: "时长"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                    Text { x: 10px; width: 34px; text: "#"; color: Theme.ink-4; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                    Text { x: 106px; text: "标题"; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; }
+                    Text { x: (106px + (parent.width - 176px)) / 2 - 90px; width: 180px; text: "专辑"; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; }
+                    Text { x: parent.width - 176px; width: 58px; text: "时长"; color: Theme.ink-4; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
                 }
 
                 Rectangle {
@@ -4701,11 +4729,11 @@ export component AppWindow inherits Window {
 
             Rectangle {
                 // 背景跟着当前封面的主色走：保留色相，压到深色可读区间
-                background: @linear-gradient(155deg, root.now-bg-top 0%, #0b0b10 55%, root.now-bg-bottom 100%);
+                background: @linear-gradient(155deg, root.now-bg-top 0%, Theme.app-bg 55%, root.now-bg-bottom 100%);
 
-                // 可读性遮罩：一层中性灰，压掉封面亮部，保证白字与歌词在任何封面上都可读
+                // 可读性遮罩：暗色压一层中性灰保证白字可读；浅色换成接近不透明的浅色罩
                 Rectangle {
-                    background: #23232a85;
+                    background: Theme.light ? #f8f6fff2 : #23232a85;
                 }
 
                 HorizontalLayout {
@@ -4730,9 +4758,9 @@ export component AppWindow inherits Window {
                             transform-scale-x: root.now-scale;
                             transform-scale-y: root.now-scale;
                             border-radius: 150px;
-                            background: @linear-gradient(135deg, root.now-accent-deep 0%, #0f0f15 55%, #171120 100%);
+                            background: @linear-gradient(135deg, root.now-accent-deep 0%, Theme.surface 55%, #171120 100%);
                             border-width: 1px;
-                            border-color: #ffffff14;
+                            border-color: Theme.line;
                             transform-rotation: root.vinyl-angle;
 
                             Rectangle {
@@ -4740,7 +4768,7 @@ export component AppWindow inherits Window {
                                 width: 288px; height: 288px;
                                 border-radius: 144px;
                                 border-width: 1px;
-                                border-color: #ffffff10;
+                                border-color: Theme.line-2;
                                 background: transparent;
                             }
                             Rectangle {
@@ -4748,7 +4776,7 @@ export component AppWindow inherits Window {
                                 width: 260px; height: 260px;
                                 border-radius: 130px;
                                 border-width: 1px;
-                                border-color: #ffffff09;
+                                border-color: Theme.line-2;
                                 background: transparent;
                             }
                             Rectangle {
@@ -4756,7 +4784,7 @@ export component AppWindow inherits Window {
                                 width: 232px; height: 232px;
                                 border-radius: 116px;
                                 border-width: 1px;
-                                border-color: #ffffff09;
+                                border-color: Theme.line-2;
                                 background: transparent;
                             }
 
@@ -4765,7 +4793,7 @@ export component AppWindow inherits Window {
                                 width: 196px; height: 196px;
                                 border-radius: 98px;
                                 clip: true;
-                                background: #191921;
+                                background: Theme.surface-2;
 
                                 Image {
                                     source: root.now-cover;
@@ -4807,9 +4835,9 @@ export component AppWindow inherits Window {
                                 height: 300px;
                                 border-radius: 14px;
                                 clip: true;
-                                background: #191921;
+                                background: Theme.surface-2;
                                 border-width: 1px;
-                                border-color: #ffffff14;
+                                border-color: Theme.line;
 
                                 Image {
                                     source: root.now-cover;
@@ -4822,7 +4850,7 @@ export component AppWindow inherits Window {
                                 width: 100%;
                                 height: 30px;
                                 text: root.now-title;
-                                color: #f7f5ff;
+                                color: Theme.ink;
                                 font-size: 20px;
                                 font-weight: 700;
                                 horizontal-alignment: center;
@@ -4834,7 +4862,7 @@ export component AppWindow inherits Window {
                                 width: 100%;
                                 height: 22px;
                                 text: root.now-artist;
-                                color: #b4aed2;
+                                color: Theme.ink-3;
                                 font-size: 13px;
                                 horizontal-alignment: center;
                                 overflow: elide;
@@ -4845,7 +4873,7 @@ export component AppWindow inherits Window {
                                 width: 100%;
                                 height: 20px;
                                 text: root.now-album;
-                                color: #726c8c;
+                                color: Theme.ink-4;
                                 font-size: 11px;
                                 horizontal-alignment: center;
                                 overflow: elide;
@@ -4861,7 +4889,7 @@ export component AppWindow inherits Window {
                             width: parent.width;
                             height: 26px * root.now-scale;
                             text: root.now-title;
-                            color: #f7f5ff;
+                            color: Theme.ink;
                             font-size: 18px * root.now-scale;
                             font-weight: 700;
                             horizontal-alignment: center;
@@ -4875,7 +4903,7 @@ export component AppWindow inherits Window {
                             width: parent.width;
                             height: 20px * root.now-scale;
                             text: root.now-artist;
-                            color: #b4aed2;
+                            color: Theme.ink-3;
                             font-size: 12px * root.now-scale;
                             horizontal-alignment: center;
                             overflow: elide;
@@ -4888,7 +4916,7 @@ export component AppWindow inherits Window {
                             width: parent.width;
                             height: 18px * root.now-scale;
                             text: root.now-album;
-                            color: #726c8c;
+                            color: Theme.ink-4;
                             font-size: 11px * root.now-scale;
                             horizontal-alignment: center;
                             overflow: elide;
@@ -4904,14 +4932,14 @@ export component AppWindow inherits Window {
                             height: 34px;
                             border-radius: 17px;
                             border-width: 1px;
-                            border-color: cm_touch.has-hover ? #ffffff29 : #ffffff14;
-                            background: cm_touch.has-hover ? #ffffff0d : transparent;
+                            border-color: cm_touch.has-hover ? Theme.line : Theme.line;
+                            background: cm_touch.has-hover ? Theme.line-2 : transparent;
 
                             IVinyl {
                                 x: 8px;
                                 y: 8px;
                                 icon-size: 18px;
-                                tint: root.cover-mode == 0 ? #c0b4ff : #9a9ab0;
+                                tint: root.cover-mode == 0 ? Theme.accent-text : Theme.ink-3;
                             }
                             cm_touch := TouchArea { clicked => { root.cover-mode-toggled(); } }
                         }
@@ -4928,7 +4956,7 @@ export component AppWindow inherits Window {
                         // 曲名/艺人已移到左侧黑胶（或大封面）下方，歌词上方不再重复
                         if root.lyric-note != "" : Text {
                             text: root.lyric-note;
-                            color: #9a90c0;
+                            color: Theme.accent-text;
                             font-size: 11px;
                         }
 
@@ -4984,7 +5012,7 @@ export component AppWindow inherits Window {
                                             height: 100%;
                                             text: line.text;
                                             // 层级两档：当前行满色且明显更大；已播放/未播放同为弱化一档
-                                            color: i == root.lyric-index ? #fbf7ff : (line_touch.has-hover ? #c9c3e0 : #8f89ab);
+                                            color: i == root.lyric-index ? Theme.ink : (line_touch.has-hover ? Theme.ink-2 : Theme.ink-3);
                                             font-size: (i == root.lyric-index ? 22px : 19px) * root.now-scale;
                                             font-weight: i == root.lyric-index ? 600 : 400;
                                             horizontal-alignment: center;
@@ -5051,16 +5079,16 @@ export component AppWindow inherits Window {
                     width: parent.width - 52px;
                     spacing: 10px;
 
-                    Text { text: "设置"; color: #f0f0f5; font-size: 22px; font-weight: 700; }
-                    Text { text: "改动即时生效并写入本地数据库"; color: #7a7a92; font-size: 12px; }
+                    Text { text: "设置"; color: Theme.ink; font-size: 22px; font-weight: 700; }
+                    Text { text: "改动即时生效并写入本地数据库"; color: Theme.ink-4; font-size: 12px; }
 
                     // ---- 曲库目录 ----
                     Rectangle {
                         height: roots_col.preferred-height + 36px;
                         border-radius: 12px;
-                        background: #12121a;
+                        background: Theme.surface;
                         border-width: 1px;
-                        border-color: #ffffff12;
+                        border-color: Theme.line;
 
                         roots_col := VerticalLayout {
                             x: 16px;
@@ -5073,13 +5101,13 @@ export component AppWindow inherits Window {
                                 spacing: 10px;
                                 Text {
                                     text: "曲库目录";
-                                    color: #dcdce8;
+                                    color: Theme.ink-2;
                                     font-size: 13px;
                                     vertical-alignment: center;
                                 }
                                 Text {
                                     text: root.lib-roots.length == 0 ? "未添加目录" : root.lib-roots.length + " 个目录";
-                                    color: #6a6a80;
+                                    color: Theme.ink-4;
                                     font-size: 11px;
                                     vertical-alignment: center;
                                 }
@@ -5091,7 +5119,7 @@ export component AppWindow inherits Window {
                             for p[i] in root.lib-roots : Rectangle {
                                 height: 28px;
                                 border-radius: 6px;
-                                background: #0e0e14;
+                                background: Theme.surface;
 
                                 HorizontalLayout {
                                     padding-left: 10px;
@@ -5099,7 +5127,7 @@ export component AppWindow inherits Window {
                                     spacing: 8px;
                                     Text {
                                         text: p;
-                                        color: #9a9aae;
+                                        color: Theme.ink-3;
                                         font-size: 11px;
                                         vertical-alignment: center;
                                         overflow: elide;
@@ -5116,9 +5144,9 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 92px;
                         border-radius: 12px;
-                        background: #12121a;
+                        background: Theme.surface;
                         border-width: 1px;
-                        border-color: #ffffff12;
+                        border-color: Theme.line;
 
                         VerticalLayout {
                             x: 16px;
@@ -5129,10 +5157,10 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 height: 28px;
                                 spacing: 8px;
-                                Text { text: "数据目录"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Text { text: "数据目录"; color: Theme.ink-2; font-size: 13px; vertical-alignment: center; }
                                 Text {
                                     text: root.cfg-data-dir;
-                                    color: #6a6a80;
+                                    color: Theme.ink-4;
                                     font-size: 11px;
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
@@ -5143,7 +5171,7 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: "曲库数据库与封面缓存存放位置，默认在 D 盘；更换目录会复制现有数据，重启后生效";
-                                color: #5f5f74;
+                                color: Theme.ink-4;
                                 font-size: 10px;
                                 wrap: word-wrap;
                             }
@@ -5154,9 +5182,9 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 250px;
                         border-radius: 12px;
-                        background: #12121a;
+                        background: Theme.surface;
                         border-width: 1px;
-                        border-color: #ffffff12;
+                        border-color: Theme.line;
 
                         VerticalLayout {
                             x: 16px;
@@ -5167,15 +5195,15 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 height: 28px;
                                 spacing: 10px;
-                                Text { text: "在线歌词与封面源"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Text { text: "在线歌词与封面源"; color: Theme.ink-2; font-size: 13px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
-                                Text { text: "离线内嵌标签始终可用"; color: #5f5f74; font-size: 10px; vertical-alignment: center; }
+                                Text { text: "离线内嵌标签始终可用"; color: Theme.ink-4; font-size: 10px; vertical-alignment: center; }
                             }
                             // 标签匹配源：默认「自动」，用户不用配
                             HorizontalLayout {
                                 height: 28px;
                                 spacing: 8px;
-                                Text { text: "标签匹配源"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
+                                Text { text: "标签匹配源"; color: Theme.ink-3; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Capsule {
                                     label: "自动（推荐）";
@@ -5195,14 +5223,14 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: "自动：先用中文源（网易云 / QQ 音乐），中文源没有候选时再退到 LRCLIB；标签项、封面、歌词都取自同一条候选。";
-                                color: #5f5f74;
+                                color: Theme.ink-4;
                                 font-size: 10px;
                                 wrap: word-wrap;
                             }
                             HorizontalLayout {
                                 height: 28px;
                                 spacing: 8px;
-                                Text { text: "LRCLIB 歌词（默认开）"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
+                                Text { text: "LRCLIB 歌词（默认开）"; color: Theme.ink-3; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Capsule {
                                     label: root.cfg-lrclib ? "已开启" : "已关闭";
@@ -5213,7 +5241,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 height: 28px;
                                 spacing: 8px;
-                                Text { text: "iTunes Search 封面兜底（默认开）"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
+                                Text { text: "iTunes Search 封面兜底（默认开）"; color: Theme.ink-3; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Capsule {
                                     label: root.cfg-itunes ? "已开启" : "已关闭";
@@ -5224,7 +5252,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 height: 28px;
                                 spacing: 8px;
-                                Text { text: "Cover Art Archive 封面（默认开）"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
+                                Text { text: "Cover Art Archive 封面（默认开）"; color: Theme.ink-3; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Capsule {
                                     label: root.cfg-coverart ? "已开启" : "已关闭";
@@ -5245,7 +5273,7 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: "实验源属于非官方接口：受版权限制的曲目可能取不到，接口也可能随时失效；关闭后标签匹配改用 LRCLIB，不会发起中文源请求。";
-                                color: #5f5f74;
+                                color: Theme.ink-4;
                                 font-size: 10px;
                                 wrap: word-wrap;
                             }
@@ -5256,9 +5284,9 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 58px;
                         border-radius: 12px;
-                        background: #12121a;
+                        background: Theme.surface;
                         border-width: 1px;
-                        border-color: #ffffff12;
+                        border-color: Theme.line;
 
                         HorizontalLayout {
                             padding-left: 16px;
@@ -5268,8 +5296,8 @@ export component AppWindow inherits Window {
                                 vertical-stretch: 1;
                                 spacing: 2px;
                                 alignment: center;
-                                Text { text: "标签写回前备份"; color: #dcdce8; font-size: 13px; }
-                                Text { text: "写回时先在同目录生成 .bak 副本"; color: #6a6a80; font-size: 11px; }
+                                Text { text: "标签写回前备份"; color: Theme.ink-2; font-size: 13px; }
+                                Text { text: "写回时先在同目录生成 .bak 副本"; color: Theme.ink-4; font-size: 11px; }
                             }
                             Rectangle { horizontal-stretch: 1; background: transparent; }
                             Capsule {
@@ -5284,9 +5312,9 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 100px;
                         border-radius: 12px;
-                        background: #12121a;
+                        background: Theme.surface;
                         border-width: 1px;
-                        border-color: #ffffff12;
+                        border-color: Theme.line;
 
                         VerticalLayout {
                             x: 16px;
@@ -5297,15 +5325,16 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 height: 28px;
                                 spacing: 8px;
-                                Text { text: "主题"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Text { text: "主题"; color: Theme.ink-2; font-size: 13px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Capsule { label: "暗紫"; active: root.cfg-theme == 0; clicked => { root.settings-theme(0); } }
                                 Capsule { label: "纯黑"; active: root.cfg-theme == 1; clicked => { root.settings-theme(1); } }
+                                Capsule { label: "浅色"; active: root.cfg-theme == 2; clicked => { root.settings-theme(2); } }
                             }
                             HorizontalLayout {
                                 height: 28px;
                                 spacing: 8px;
-                                Text { text: "窗口不透明度"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Text { text: "窗口不透明度"; color: Theme.ink-2; font-size: 13px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 CtrlBtn {
                                     kind: 6;
@@ -5333,9 +5362,9 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 86px;
                         border-radius: 12px;
-                        background: #12121a;
+                        background: Theme.surface;
                         border-width: 1px;
-                        border-color: #ffffff12;
+                        border-color: Theme.line;
 
                         VerticalLayout {
                             x: 16px;
@@ -5346,7 +5375,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 height: 28px;
                                 spacing: 8px;
-                                Text { text: "计入统计的收听进度"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Text { text: "计入统计的收听进度"; color: Theme.ink-2; font-size: 13px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Capsule { label: "80%"; active: root.cfg-stat-pct == 80; clicked => { root.settings-stat-pct(80); } }
                                 Capsule { label: "85%"; active: root.cfg-stat-pct == 85; clicked => { root.settings-stat-pct(85); } }
@@ -5356,7 +5385,7 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: "累计收听达到曲目时长的该比例，才计入「听完」与左侧「已播放」";
-                                color: #6a6a80;
+                                color: Theme.ink-4;
                                 font-size: 11px;
                                 overflow: elide;
                                 wrap: no-wrap;
@@ -5368,9 +5397,9 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 120px;
                         border-radius: 12px;
-                        background: #12121a;
+                        background: Theme.surface;
                         border-width: 1px;
-                        border-color: #ffffff12;
+                        border-color: Theme.line;
 
                         VerticalLayout {
                             x: 16px;
@@ -5381,7 +5410,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 height: 28px;
                                 spacing: 8px;
-                                Text { text: "关闭主窗口时"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Text { text: "关闭主窗口时"; color: Theme.ink-2; font-size: 13px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Capsule {
                                     label: "最小化到托盘";
@@ -5397,7 +5426,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 height: 28px;
                                 spacing: 8px;
-                                Text { text: "启动后自动播放"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
+                                Text { text: "启动后自动播放"; color: Theme.ink-2; font-size: 13px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Capsule {
                                     label: root.cfg-autoplay ? "已开启" : "已关闭";
@@ -5407,7 +5436,7 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: root.hotkey-text;
-                                color: #6a6a80;
+                                color: Theme.ink-4;
                                 font-size: 11px;
                                 overflow: elide;
                                 wrap: no-wrap;
@@ -5419,9 +5448,9 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 58px;
                         border-radius: 12px;
-                        background: #12121a;
+                        background: Theme.surface;
                         border-width: 1px;
-                        border-color: #ffffff12;
+                        border-color: Theme.line;
 
                         HorizontalLayout {
                             padding-left: 16px;
@@ -5431,8 +5460,8 @@ export component AppWindow inherits Window {
                                 vertical-stretch: 1;
                                 spacing: 2px;
                                 alignment: center;
-                                Text { text: "关于"; color: #dcdce8; font-size: 13px; }
-                                Text { text: root.about-text; color: #6a6a80; font-size: 11px; overflow: elide; wrap: no-wrap; }
+                                Text { text: "关于"; color: Theme.ink-2; font-size: 13px; }
+                                Text { text: root.about-text; color: Theme.ink-4; font-size: 11px; overflow: elide; wrap: no-wrap; }
                             }
                         }
                     }
@@ -5441,9 +5470,9 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 58px;
                         border-radius: 12px;
-                        background: #12121a;
+                        background: Theme.surface;
                         border-width: 1px;
-                        border-color: #ffffff12;
+                        border-color: Theme.line;
 
                         HorizontalLayout {
                             padding-left: 16px;
@@ -5453,8 +5482,8 @@ export component AppWindow inherits Window {
                                 vertical-stretch: 1;
                                 spacing: 2px;
                                 alignment: center;
-                                Text { text: "诊断"; color: #dcdce8; font-size: 13px; }
-                                Text { text: "滚动压测与性能叠加，仅用于验收"; color: #6a6a80; font-size: 11px; }
+                                Text { text: "诊断"; color: Theme.ink-2; font-size: 13px; }
+                                Text { text: "滚动压测与性能叠加，仅用于验收"; color: Theme.ink-4; font-size: 11px; }
                             }
                             Rectangle { horizontal-stretch: 1; background: transparent; }
                             Capsule { label: "滚动压测"; clicked => { root.scroll-test-requested(); } }
@@ -5514,10 +5543,10 @@ export component AppWindow inherits Window {
                         width: 150px;
                         height: 150px;
                         border-radius: 16px;
-                        background: @linear-gradient(150deg, root.now-accent-deep 0%, #1b1b23 85%);
+                        background: @linear-gradient(150deg, root.now-accent-deep 0%, Theme.surface-2 85%);
                         clip: true;
 
-                        IMusic { x: 53px; y: 53px; icon-size: 44px; tint: #3a3a48; }
+                        IMusic { x: 53px; y: 53px; icon-size: 44px; tint: Theme.line; }
                         Image {
                             source: root.detail-cover;
                             width: 100%;
@@ -5588,10 +5617,10 @@ export component AppWindow inherits Window {
                 Rectangle {
                     height: 26px;
                     background: transparent;
-                    Text { x: 10px; width: 34px; text: "#"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
-                    Text { x: 106px; text: "标题"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
-                    Text { x: (106px + (parent.width - 176px)) / 2 - 90px; width: 180px; text: "专辑"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
-                    Text { x: parent.width - 176px; width: 58px; text: "时长"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                    Text { x: 10px; width: 34px; text: "#"; color: Theme.ink-4; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                    Text { x: 106px; text: "标题"; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; }
+                    Text { x: (106px + (parent.width - 176px)) / 2 - 90px; width: 180px; text: "专辑"; color: Theme.ink-4; font-size: 12px; vertical-alignment: center; }
+                    Text { x: parent.width - 176px; width: 58px; text: "时长"; color: Theme.ink-4; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
                 }
 
                 Rectangle {
@@ -5704,7 +5733,7 @@ export component AppWindow inherits Window {
         y: parent.height - 102px;
         width: parent.width;
         height: 102px;
-        background: root.cfg-theme == 1 ? #050506 : #0f0f17;
+        background: root.cfg-theme == 1 ? #050506 : Theme.surface;
 
         Rectangle {
             x: 48px;
@@ -5712,9 +5741,9 @@ export component AppWindow inherits Window {
             width: parent.width - 96px;
             height: 74px;
             border-radius: 999px;
-            background: root.cfg-theme == 1 ? #121217 : #17171f;
+            background: Theme.surface-2;
             border-width: 1px;
-            border-color: #ffffff10;
+            border-color: Theme.line-2;
             clip: true;
 
             property <length> inner-w: self.width;
@@ -5733,7 +5762,7 @@ export component AppWindow inherits Window {
                 width: 44px;
                 height: 14px;
                 text: root.position-text;
-                color: #6a6a80;
+                color: Theme.ink-4;
                 font-size: 10px;
                 horizontal-alignment: end;
                 vertical-alignment: center;
@@ -5744,7 +5773,7 @@ export component AppWindow inherits Window {
                 width: 44px;
                 height: 14px;
                 text: root.duration-text;
-                color: #6a6a80;
+                color: Theme.ink-4;
                 font-size: 10px;
                 horizontal-alignment: start;
                 vertical-alignment: center;
@@ -5803,7 +5832,7 @@ export component AppWindow inherits Window {
                     text: Math.floor(root.duration-secs > 0.0 ? hover-secs / 60 : 0) + ":"
                         + (Math.mod(hover-secs, 60) < 10 ? "0" : "")
                         + Math.floor(Math.mod(hover-secs, 60));
-                    color: #e9e3ff;
+                    color: Theme.ink-2;
                     font-size: 10px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -5839,7 +5868,7 @@ export component AppWindow inherits Window {
                 width: 40px;
                 height: 40px;
                 border-radius: 10px;
-                background: @linear-gradient(160deg, root.now-accent-deep 0%, #1b1b23 80%);
+                background: @linear-gradient(160deg, root.now-accent-deep 0%, Theme.surface-2 80%);
                 clip: true;
                 VerticalLayout {
                     width: 100%;
@@ -5847,7 +5876,7 @@ export component AppWindow inherits Window {
                     alignment: center;
                     HorizontalLayout {
                         alignment: center;
-                        IMusic { icon-size: 16px; tint: #3a3a48; }
+                        IMusic { icon-size: 16px; tint: Theme.line; }
                     }
                 }
                 Image {
@@ -5863,7 +5892,7 @@ export component AppWindow inherits Window {
                 width: 150px;
                 height: 13px;
                 text: root.now-title;
-                color: #f0f0f5;
+                color: Theme.ink;
                 font-size: 12px;
                 overflow: elide;
                 wrap: no-wrap;
@@ -5875,7 +5904,7 @@ export component AppWindow inherits Window {
                 width: 150px;
                 height: 13px;
                 text: root.now-artist;
-                color: #7a7a92;
+                color: Theme.ink-4;
                 font-size: 11px;
                 overflow: elide;
                 wrap: no-wrap;
@@ -5913,7 +5942,7 @@ export component AppWindow inherits Window {
                 width: 10px;
                 height: 12px;
                 text: !root.shuffle-on && root.repeat-mode == 2 ? "1" : "";
-                color: #c0b4ff;
+                color: Theme.accent-text;
                 font-size: 9px;
                 font-weight: 700;
                 vertical-alignment: center;
@@ -5987,7 +6016,7 @@ export component AppWindow inherits Window {
                     kind: 5;
                     clicked => { root.add-current(); }
                 }
-                Rectangle { width: 1px; height: 18px; background: #ffffff14; }
+                Rectangle { width: 1px; height: 18px; background: Theme.line; }
 
                 vol_icon := TouchArea {
                     width: 22px;
@@ -5998,7 +6027,7 @@ export component AppWindow inherits Window {
                         x: 2px;
                         y: 6px;
                         icon-size: 18px;
-                        tint: root.muted ? #4b4b5e : #8a8aa2;
+                        tint: root.muted ? #4b4b5e : Theme.ink-3;
                     }
                 }
                 // 音量滑条：加长到 128，悬停显示百分比
@@ -6013,7 +6042,7 @@ export component AppWindow inherits Window {
                         width: parent.width - 8px;
                         height: 4px;
                         border-radius: 2px;
-                        background: #ffffff1a;
+                        background: Theme.line;
                     }
                     Rectangle {
                         x: 4px;
@@ -6029,7 +6058,7 @@ export component AppWindow inherits Window {
                         width: 10px;
                         height: 10px;
                         border-radius: 5px;
-                        background: #ffffff;
+                        background: Theme.ink;
                     }
                     vol_touch := TouchArea {
                         width: 100%;
@@ -6091,7 +6120,7 @@ export component AppWindow inherits Window {
         border-radius: 16px;
         background: #23222ef5;
         border-width: 1px;
-        border-color: #ffffff1f;
+        border-color: Theme.line;
         opacity: root.toast-on ? 1.0 : 0.0;
         animate opacity { duration: 220ms; easing: ease-out; }
 
@@ -6099,7 +6128,7 @@ export component AppWindow inherits Window {
             width: 100%;
             height: 100%;
             text: root.toast-text;
-            color: #e9e3ff;
+            color: Theme.ink-2;
             font-size: 12px;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -6125,7 +6154,7 @@ export component AppWindow inherits Window {
             border-radius: 16px;
             background: #14141b;
             border-width: 1px;
-            border-color: #ffffff14;
+            border-color: Theme.line;
 
             Text {
                 x: 18px;
@@ -6178,7 +6207,7 @@ export component AppWindow inherits Window {
                     width: 100%;
                     height: 42px;
                     border-radius: 10px;
-                    background: it.active ? #2a2340 : (qrow.has-hover ? #ffffff0d : transparent);
+                    background: it.active ? #2a2340 : (qrow.has-hover ? Theme.line-2 : transparent);
 
                     Text {
                         x: 12px;
@@ -6186,7 +6215,7 @@ export component AppWindow inherits Window {
                         width: parent.width - 66px;
                         height: 16px;
                         text: it.title;
-                        color: it.active ? #d9cdff : #e6e4f2;
+                        color: it.active ? Theme.accent-text : Theme.ink-2;
                         font-size: 12px;
                         overflow: elide;
                         wrap: no-wrap;
@@ -6297,7 +6326,7 @@ export component AppWindow inherits Window {
         border-radius: 10px;
         background: #17171ff7;
         border-width: 1px;
-        border-color: #ffffff1f;
+        border-color: Theme.line;
         drop-shadow-color: #000000a8;
         drop-shadow-blur: 18px;
         drop-shadow-offset-y: 6px;
@@ -6492,9 +6521,9 @@ export component AppWindow inherits Window {
                 width: parent.width;
                 height: 36px;
                 border-radius: 12px;
-                background: root.cfg-theme == 1 ? #17171ff2 : #12121af2;
+                background: root.cfg-theme == 1 ? #17171ff2 : Theme.surface;
                 border-width: 1px;
-                border-color: #ffffff14;
+                border-color: Theme.line;
 
                 panel_bg := TouchArea { }
 

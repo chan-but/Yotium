@@ -1311,7 +1311,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg_theme = db
         .setting("ui.theme")
         .and_then(|v| v.parse::<i32>().ok())
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .clamp(0, 2);
     // 统计口径：计入「听完」的收听进度百分比
     let stats_pct = db
         .setting("stat.pct")
@@ -3035,7 +3036,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let app2 = app.clone_strong();
         let st = state.clone();
         app.on_settings_theme(move |theme| {
-            let theme = theme.clamp(0, 1);
+            let theme = theme.clamp(0, 2);
             st.borrow().db.set_setting("ui.theme", &theme.to_string());
             app2.set_cfg_theme(theme);
             dlog(&format!("SETTING theme={theme}"));
