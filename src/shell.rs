@@ -661,7 +661,7 @@ pub fn activate_main() -> bool {
     }
 }
 
-/// 自绘顶栏拖动：交给系统的非客户区拖拽逻辑，行为与原生标题栏一致
+/// 自绘顶栏 / 迷你窗拖动：交给系统的非客户区拖拽逻辑，行为与原生标题栏一致
 pub fn drag_window() {
     let h = main_hwnd();
     if h.is_null() {
@@ -670,6 +670,14 @@ pub fn drag_window() {
     unsafe {
         ReleaseCapture();
         SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+        // 系统移动循环会吞掉这次拖拽的抬起消息，winit 仍以为左键按着，
+        // 于是「拖完窗口后的第一次点击」会被当成旧按下的释放而丢弃。
+        // 循环结束后补一条抬起（带当前光标位置），让输入状态归位。
+        let mut p = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut p) != 0 && ScreenToClient(h, &mut p) != 0 {
+            let lp = (((p.y as isize) & 0xFFFF) << 16) | ((p.x as isize) & 0xFFFF);
+            PostMessageW(h, WM_LBUTTONUP, 0, lp);
+        }
     }
 }
 

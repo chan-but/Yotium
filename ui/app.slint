@@ -1773,8 +1773,36 @@ component MiniBar inherits Rectangle {
     callback prev();
     callback next();
     callback expand();
+    callback drag-window();
 
     background: transparent;
+
+    // 整窗拖拽：先声明（位于最底层），上方的按钮优先响应；
+    // 按下后移动超过 4px 才发起系统拖拽，避免把单击当成标题栏按下
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        property <length> press-x: 0px;
+        property <length> press-y: 0px;
+        property <bool> down: false;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                press-x = self.mouse-x;
+                press-y = self.mouse-y;
+                down = true;
+            } else if (e.kind == PointerEventKind.move && down) {
+                if (self.mouse-x - press-x > 4px || press-x - self.mouse-x > 4px
+                    || self.mouse-y - press-y > 4px || press-y - self.mouse-y > 4px) {
+                    down = false;
+                    root.drag-window();
+                }
+            } else {
+                down = false;
+            }
+        }
+    }
 
     // 左侧封面（96，不裁切）
     Rectangle {
@@ -5005,6 +5033,7 @@ export component AppWindow inherits Window {
         prev => { root.prev-requested(); }
         next => { root.next-requested(); }
         expand => { root.mini-toggle(); }
+        drag-window => { root.window-drag(); }
     }
 
     // ---------- 行右键菜单 ----------
