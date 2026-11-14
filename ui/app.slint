@@ -4369,13 +4369,12 @@ export component AppWindow inherits Window {
 
     // ---------- 内容区 ----------
     if !root.mini : Rectangle {
-        // 用户手动沉浸：顶栏+底栏都藏，铺满全窗；播放页聚焦：只藏顶栏，底栏保留
+        // 用户手动沉浸：只藏顶栏，底栏保留（播放页最重要）
+        // 播放页聚焦：顶栏也藏，底栏同样保留
         x: root.focus-mode ? 0px : 200px;
         y: root.focus-mode ? 0px : 56px;
         width: root.focus-mode ? parent.width : parent.width - 200px;
-        height: root.immersive
-            ? parent.height
-            : (root.focus-mode ? parent.height - 102px : parent.height - 56px - 102px);
+        height: parent.height - (root.focus-mode ? 0px : 56px) - 102px;
         background: root.cfg-theme == 1 ? #000000 : #0b0b10;
         clip: true;
 
@@ -4929,16 +4928,6 @@ export component AppWindow inherits Window {
                         width: parent.width - 360px - 32px - 48px;
                         spacing: 6px;
 
-                        // 顶部：返回来源列表（「最近播放」入口已移除）
-                        HorizontalLayout {
-                            height: 28px;
-                            spacing: 8px;
-                            Capsule {
-                                label: "← " + (root.now-origin == 8 ? root.detail-title : root.route-titles[root.now-origin]);
-                                clicked => { root.now-back(); }
-                            }
-                        }
-
                         // 曲名/艺人已移到左侧黑胶（或大封面）下方，歌词上方不再重复
                         if root.lyric-note != "" : Text {
                             text: root.lyric-note;
@@ -4959,7 +4948,7 @@ export component AppWindow inherits Window {
                             clip: true;
 
                             // 内容高 = 视口 90%（首 35% + 尾 55%）+ 所有行
-                            property <length> content-h: self.height * 0.9 + 40px * root.now-scale * root.lyrics.length;
+                            property <length> content-h: self.height * 0.9 + 54px * root.now-scale * root.lyrics.length;
                             property <length> min-y: Math.min(0px, self.height - content-h);
                             // 自动位移 + 手动滚动位移，夹在可滚范围内（负值向上）
                             property <length> sum-y: Math.max(
@@ -4978,9 +4967,9 @@ export component AppWindow inherits Window {
                                     x: 16px;
                                     // 行顶落在锚点（视口 35%）+ i 行，位移归零时当前行正好贴锚点
                                     // 悬停时整行轻微上浮 2px（行高与相邻行不变，不引起歌词跳动）
-                                    y: lyric_box.height * 0.35 + i * 40px * root.now-scale;
+                                    y: lyric_box.height * 0.35 + i * 54px * root.now-scale;
                                     width: lyric_box.width - 32px;
-                                    height: 40px * root.now-scale;
+                                    height: 54px * root.now-scale;
                                     background: transparent;
                                     border-width: 0px;
 
@@ -4999,12 +4988,12 @@ export component AppWindow inherits Window {
                                             text: line.text;
                                             // 层级两档：当前行满色且明显更大；已播放/未播放同为弱化一档
                                             color: i == root.lyric-index ? #fbf7ff : (line_touch.has-hover ? #c9c3e0 : #8f89ab);
-                                            font-size: (i == root.lyric-index ? 22px : 17px) * root.now-scale;
+                                            font-size: (i == root.lyric-index ? 22px : 19px) * root.now-scale;
                                             font-weight: i == root.lyric-index ? 600 : 400;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
-                                            overflow: elide;
-                                            wrap: no-wrap;
+                                            // 长句在行内换到下一行显示，不再用省略号藏内容
+                                            wrap: word-wrap;
                                         }
                                     line_touch := TouchArea {
                                         clicked => {
@@ -5731,7 +5720,8 @@ export component AppWindow inherits Window {
 
     // ---------- 底部播放条 ----------
     // ---------- 底部播放条（缩略图 / 控制组 / 功能按钮收进同一条胶囊） ----------
-    if !root.mini && !root.immersive : Rectangle {
+    // 沉浸模式也要保留底栏：播放页最重要，底栏是回到播放详情的唯一入口
+    if !root.mini : Rectangle {
         x: 0;
         // 底栏三处间距统一为 14px：进度条→胶囊顶、播放按钮→胶囊底、胶囊底→窗口底
         y: parent.height - 102px;
@@ -6115,12 +6105,10 @@ export component AppWindow inherits Window {
     }
 
     // ---------- 底部轻提示：一次性反馈，约 2 秒后淡出 ----------
-    // 迷你窗整屏都是播放器，不放提示；其余模式贴在底栏上方（沉浸/聚焦时贴窗口底部）
+    // 迷你窗整屏都是播放器，不放提示；其余模式都贴在底栏上方
     if !root.mini && root.toast-text != "" : Rectangle {
         x: (parent.width - self.width) / 2;
-        y: root.immersive || root.focus-mode
-            ? parent.height - 46px
-            : parent.height - 102px - 46px;
+        y: parent.height - 102px - 46px;
         width: toast_label.preferred-width + 36px;
         height: 32px;
         border-radius: 16px;
@@ -6142,7 +6130,7 @@ export component AppWindow inherits Window {
     }
 
     // ---------- 播放队列浮层 ----------
-    if !root.mini && !root.immersive && root.queue-open : Rectangle {
+    if !root.mini && root.queue-open : Rectangle {
         x: 0;
         y: 0;
         width: parent.width;
