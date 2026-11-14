@@ -5004,14 +5004,21 @@ enum WriteOp {
     Cover { bytes: Option<Vec<u8>> },
 }
 
-/// 标签页一次匹配的结果：只放在内存里，点保存才写盘
+/// 标签页一次匹配的结果：只放在内存里，点保存才写盘。
+/// 标签项、封面、歌词都来自同一次综合匹配，选中的是同一个候选。
 #[derive(Clone, Debug, Default)]
 struct PendingTag {
+    /// 只有与库里不同时才带值，保存时用于写回
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
     cover: Option<Vec<u8>>,
     cover_label: String,
     lyrics: Option<String>,
     lyrics_label: String,
     synced: bool,
+    /// 综合匹配度，0–1
+    score: f32,
 }
 
 fn file_stamp(path: &std::path::Path) -> (i64, i64) {
@@ -5347,23 +5354,174 @@ fn dice(a: &str, b: &str) -> f32 {
     2.0 * inter as f32 / total
 }
 
-fn match_score(h: &online::LrcHit, row: &db::TrackRow) -> f32 {
-    let t = dice(&h.title, &row.title);
-    let artist = if h.artist.trim().is_empty() { &h.album } else { &h.artist };
-    let a = dice(artist, &row.artist);
-    let d = if h.duration <= 0.0 || row.duration <= 0.0 {
-        0.5
-    } else {
-        let diff = (h.duration - row.duration).abs();
-        if diff <= 3.0 {
-            1.0
-        } else if diff <= 10.0 {
-            0.5
-        } else {
-            0.0
+// ---------------- 综合匹配打分 ----------------
+//
+// 只比歌名会把「同名不同版本」选进来（例如库里是张远《晚婚》，原唱李宗盛）。
+// 这里同时看标题、艺人、时长与版本标记：艺人不同或版本标记不一致会被压到阈值以下，
+// 时长是区分版本最强的信号。
+
+/// 版本标记位：命中这些词说明候选不是同一录音版本。
+const VF_LIVE: u32 = 1 << 0;
+const VF_REMASTER: u32 = 1 << 1;
+const VF_NEW: u32 = 1 << 2;
+const VF_ACOUSTIC: u32 = 1 << 3;
+const VF_INSTRUMENTAL: u32 = 1 << 4;
+const VF_REMIX: u32 = 1 << 5;
+const VF_DEMO: u32 = 1 << 6;
+const VF_KARAOKE: u32 = 1 << 7;
+const VF_ANY: u32 = VF_LIVE
+    | VF_REMASTER
+    | VF_NEW
+    | VF_ACOUSTIC
+    | VF_INSTRUMENTAL
+    | VF_REMIX
+    | VF_DEMO
+    | VF_KARAOKE;
+
+fn version_flags(s: &str) -> u32 {
+    let low = s.to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has_w = |w: &str| words.iter().any(|x| *x == w);
+    let has_c = |c: &str| low.contains(c);
+    let mut f = 0;
+    if has_w("live") || has_c("现场") || has_c("演唱会") || has_w("concert") || has_w("unplugged") {
+        f |= VF_LIVE;
+    }
+    if has_w("remaster") || has_w("remastered") || has_c("重制") || has_c("母带") {
+        f |= VF_REMASTER;
+    }
+    if has_c("新版") || has_c("重新录制") || has_c("重录") {
+        f |= VF_NEW;
+    }
+    if has_w("acoustic") || has_c("不插电") {
+        f |= VF_ACOUSTIC;
+    }
+    if has_w("instrumental") || has_w("inst") || has_c("伴奏") || has_c("纯音乐") {
+        f |= VF_INSTRUMENTAL;
+    }
+    if has_w("remix") || has_c("混音") {
+        f |= VF_REMIX;
+    }
+    if has_w("demo") || has_c("小样") {
+        f |= VF_DEMO;
+    }
+    if has_w("karaoke") || has_c("卡拉") {
+        f |= VF_KARAOKE;
+    }
+    f
+}
+
+/// 标题比较用的键：去掉括号内容与版本词，只留歌名本身。
+/// 否则「晚婚 (Live)」会被算成跟「晚婚」只有 0.33 相似，正确版本反而被拒。
+fn title_key(s: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0i32;
+    for c in s.chars() {
+        match c {
+            '(' | '（' | '[' | '【' | '{' => depth += 1,
+            ')' | '）' | ']' | '】' | '}' => depth = (depth - 1).max(0),
+            _ if depth <= 0 => out.push(c),
+            _ => {}
         }
+    }
+    let mut low = out.to_lowercase();
+    for w in [
+        "live", "现场", "演唱会", "concert", "unplugged", "remaster", "remastered", "重制",
+        "母带", "新版", "重新录制", "重录", "acoustic", "不插电", "instrumental", "伴奏",
+        "纯音乐", "remix", "混音", "demo", "小样", "karaoke", "卡拉",
+    ] {
+        low = low.replace(w, " ");
+    }
+    norm_text(&low)
+}
+
+/// 艺人相似度。合作曲写法常是「A / B」，一方包含另一方时给高分。
+fn artist_score(a: &str, b: &str) -> f32 {
+    let na = norm_text(a);
+    let nb = norm_text(b);
+    if na.is_empty() || nb.is_empty() {
+        return 0.5;
+    }
+    if na == nb {
+        return 1.0;
+    }
+    let d = dice(a, b);
+    if na.contains(&nb) || nb.contains(&na) {
+        d.max(0.9)
+    } else {
+        d
+    }
+}
+
+/// 时长相似度（秒）。返回 (分数, 两边时长是否都已知)。
+fn duration_score(cand: f64, local: f64) -> (f32, bool) {
+    if cand <= 0.0 || local <= 0.0 {
+        return (0.5, false);
+    }
+    let diff = (cand - local).abs();
+    let s = if diff <= 2.0 {
+        1.0
+    } else if diff <= 5.0 {
+        0.9
+    } else if diff <= 10.0 {
+        0.7
+    } else if diff <= 20.0 {
+        0.4
+    } else if diff <= 30.0 {
+        0.15
+    } else {
+        0.0
     };
-    t * 0.5 + a * 0.3 + d * 0.2
+    (s, true)
+}
+
+/// 综合匹配打分：标题 + 艺人 + 时长 + 版本标记（0–1）。
+fn cand_score(row: &db::TrackRow, title: &str, artist: &str, album: &str, duration: f64) -> f32 {
+    let t = dice(&title_key(title), &title_key(&row.title));
+    let a = artist_score(artist, &row.artist);
+    let (d, dur_known) = duration_score(duration, row.duration);
+    let local_v = version_flags(&format!("{} {}", row.title, row.album));
+    let cand_v = version_flags(&format!("{title} {artist} {album}"));
+    let v = if local_v == cand_v {
+        1.0
+    } else if cand_v != 0 && local_v == 0 {
+        0.1
+    } else if local_v != 0 && cand_v == 0 {
+        0.35
+    } else {
+        0.45
+    };
+    let mut score = t * 0.34 + a * 0.34 + d * 0.24 + v * 0.08;
+    // 同名不同艺人：几乎肯定是别的版本 / 翻唱 / 原唱，直接压到阈值以下
+    if a < 0.45 {
+        score *= 0.35;
+    } else if a < 0.72 {
+        score *= 0.80;
+    }
+    // 时长差太多：不是同一录音
+    if dur_known && d <= 0.2 {
+        score *= 0.55;
+    }
+    // 版本标记只在时长对不上（或时长未知）时作为否决信号：
+    // 时长几乎一致时，标题少了 Live/新版 等后缀往往只是叫法不同。
+    let same_len = dur_known && d >= 0.9;
+    if !same_len {
+        if local_v == 0 && (cand_v & VF_ANY) != 0 {
+            score *= 0.5;
+        }
+        if local_v != 0 && cand_v == 0 {
+            score *= 0.7;
+        }
+    }
+    score.clamp(0.0, 1.0)
+}
+
+fn match_score(h: &online::LrcHit, row: &db::TrackRow) -> f32 {
+    let artist = if h.artist.trim().is_empty() { &h.album } else { &h.artist };
+    cand_score(row, &h.title, artist, &h.album, h.duration)
 }
 
 fn start_batch(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -5476,30 +5634,16 @@ fn tag_selected_id(app: &AppWindow, state: &Rc<RefCell<AppState>>) -> Option<i64
 }
 
 fn cn_score(h: &online::CnHit, row: &db::TrackRow) -> f32 {
-    let t = dice(&h.title, &row.title);
-    let a = dice(&h.artist, &row.artist);
-    let d = if h.duration <= 0.0 || row.duration <= 0.0 {
-        0.5
-    } else {
-        let diff = (h.duration - row.duration).abs();
-        if diff <= 3.0 {
-            1.0
-        } else if diff <= 10.0 {
-            0.5
-        } else {
-            0.0
-        }
-    };
-    t * 0.5 + a * 0.3 + d * 0.2
+    cand_score(row, &h.title, &h.artist, &h.album, h.duration)
 }
 
-/// 中文源候选按匹配度降序，只保留标题/艺人有一定重合的
+/// 中文源候选按综合匹配度降序，只保留标题/艺人/时长有一定重合的
 fn cn_ranked<'a>(cn: &'a online::CnSearch, row: &db::TrackRow) -> Vec<(&'a online::CnHit, f32)> {
     let mut v: Vec<(&online::CnHit, f32)> = cn
         .hits
         .iter()
         .map(|h| (h, cn_score(h, row)))
-        .filter(|(_, s)| *s >= 0.5)
+        .filter(|(_, s)| *s >= 0.45)
         .collect();
     v.sort_by(|a, b| b.1.total_cmp(&a.1));
     v
@@ -5575,8 +5719,22 @@ fn best_lyrics(
     cands.into_iter().max_by(|a, b| a.score.total_cmp(&b.score))
 }
 
-/// 单行匹配：封面按图片源取候选（混合时合并 iTunes / CoverArt / 中文源），
-/// 歌词按歌词源取候选；组合源开启时封面与歌词一起取。结果只进内存。
+/// 综合匹配的最低接受分：低于它说明艺人/时长/版本对不上，宁可不匹配也不选错版本。
+const MIN_MATCH_SCORE: f32 = 0.6;
+
+/// 综合匹配候选项：来自中文源或 LRCLIB，统一用 cand_score 打分。
+#[derive(Clone)]
+struct TagCand {
+    title: String,
+    artist: String,
+    album: String,
+    score: f32,
+    cn: Option<online::CnHit>,
+    lrc: Option<online::LrcHit>,
+}
+
+/// 综合匹配：标题 + 艺人 + 时长 + 版本标记一起打分，选出同一个最优候选，
+/// 再把它的标签项、封面、歌词一次填好。单曲与批量都走这里；结果只进内存。
 fn match_tag_row(
     row: &db::TrackRow,
     image_src: i32,
@@ -5602,24 +5760,142 @@ fn match_tag_row(
         None
     };
 
-    // ---- 封面 ----
-    // 中文源优先；单曲常常没有专辑封面，按匹配度退到下一个同名候选
+    let allow_cn = combo || lyrics_src >= 1;
+    let allow_lrc = combo || lyrics_src != 2;
+
+    // ---- 候选池：中文源 + LRCLIB，同一套打分标准 ----
+    let mut cands: Vec<TagCand> = Vec::new();
+    if allow_cn {
+        if let Some(c) = &cn {
+            for (hit, sc) in cn_ranked(c, row).into_iter().take(6) {
+                cands.push(TagCand {
+                    title: hit.title.clone(),
+                    artist: hit.artist.clone(),
+                    album: hit.album.clone(),
+                    score: sc,
+                    cn: Some(hit.clone()),
+                    lrc: None,
+                });
+            }
+        }
+    }
+    if allow_lrc {
+        match online::search_lyrics(&row.title, &row.artist, &row.album) {
+            Ok(hits) => {
+                for h in hits {
+                    cands.push(TagCand {
+                        title: h.title.clone(),
+                        artist: h.artist.clone(),
+                        album: h.album.clone(),
+                        score: match_score(&h, row),
+                        cn: None,
+                        lrc: Some(h),
+                    });
+                }
+            }
+            Err(e) => notes.push(format!("LRCLIB：{e}")),
+        }
+    }
+    cands.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let top = cands.first().map(|c| c.score).unwrap_or(0.0);
+    let best = match cands.first().cloned().filter(|c| c.score >= MIN_MATCH_SCORE) {
+        Some(b) => b,
+        None => {
+            let why = if cands.is_empty() {
+                if notes.is_empty() {
+                    "没有找到候选".to_string()
+                } else {
+                    format!("没有找到候选（{}）", notes.join("；"))
+                }
+            } else {
+                format!("最高候选匹配度 {top:.2}，艺人/时长/版本不符，已拒绝")
+            };
+            return Err(why);
+        }
+    };
+
+    // ---- 标签项：只带与库里不同的值，保存时合并写回 ----
+    if !best.title.trim().is_empty() && title_key(&best.title) != title_key(&row.title) {
+        p.title = Some(best.title.clone());
+    }
+    if !best.artist.trim().is_empty() && norm_text(&best.artist) != norm_text(&row.artist) {
+        p.artist = Some(best.artist.clone());
+    }
+    if !best.album.trim().is_empty() && norm_text(&best.album) != norm_text(&row.album) {
+        p.album = Some(best.album.clone());
+    }
+    p.score = best.score;
+
+    // ---- 封面：优先用最佳候选所在源自带的封面 ----
     if image_src == 2 || image_src == 3 || combo {
-        if let Some(cn) = &cn {
-            // 中文源候选先按标题/艺人筛过（>=0.5），有可用封面就优先；
-            // 混合模式下没找到再回落到 iTunes / CoverArt
-            let min_sc = 0.5;
-            for (hit, sc) in cn_ranked(cn, row).into_iter().take(4) {
-                if sc < min_sc {
+        for c in cands.iter().filter(|c| c.score >= MIN_MATCH_SCORE) {
+            let Some(hit) = &c.cn else { continue };
+            match online::fetch_cn_cover(hit) {
+                Ok(bytes) => {
+                    p.cover = Some(bytes);
+                    p.cover_label = format!(
+                        "{} · {}",
+                        hit.source,
+                        if hit.album.is_empty() { "封面" } else { hit.album.as_str() }
+                    );
                     break;
                 }
-                match online::fetch_cn_cover(hit) {
-                    Ok(bytes) => {
-                        p.cover = Some(bytes);
-                        p.cover_label = format!(
+                Err(e) => notes.push(format!("{}：{e}", hit.source)),
+            }
+        }
+    }
+    if p.cover.is_none() && image_src != 3 {
+        let want_itunes = combo || image_src != 1;
+        let want_caa = combo || image_src == 1 || image_src == 2;
+        let album_ref = if best.album.trim().is_empty() {
+            row.album.as_str()
+        } else {
+            best.album.as_str()
+        };
+        let mut covers: Vec<(online::CoverHit, Vec<u8>)> = Vec::new();
+        if want_itunes {
+            covers.extend(online::search_covers_itunes(&best.title, &best.artist, 3));
+        }
+        if want_caa {
+            if let Ok(mut more) = online::search_covers(&best.title, &best.artist, 3, false, true) {
+                covers.append(&mut more);
+            }
+        }
+        if let Some((hit, bytes)) = covers.into_iter().max_by(|(a, _), (b, _)| {
+            dice(&a.release, album_ref).total_cmp(&dice(&b.release, album_ref))
+        }) {
+            p.cover_label = hit.release;
+            p.cover = Some(bytes);
+        }
+    }
+
+    // ---- 歌词：沿匹配度往下找，最多试 4 条 ----
+    for c in cands.iter().filter(|c| c.score >= MIN_MATCH_SCORE).take(4) {
+        if allow_lrc {
+            if let Some(lrc) = &c.lrc {
+                let text = lrc.synced.clone().unwrap_or_else(|| lrc.plain.clone());
+                if !text.trim().is_empty() {
+                    p.lyrics = Some(text);
+                    p.synced = lrc.synced.is_some();
+                    p.lyrics_label = format!(
+                        "LRCLIB · {}",
+                        if p.synced { "同步歌词" } else { "纯文本歌词" }
+                    );
+                    break;
+                }
+                continue;
+            }
+        }
+        if allow_cn {
+            if let Some(hit) = &c.cn {
+                match online::fetch_cn_lyrics(hit) {
+                    Ok(l) => {
+                        p.lyrics = Some(l.text);
+                        p.synced = l.synced;
+                        p.lyrics_label = format!(
                             "{} · {}",
                             hit.source,
-                            if hit.album.is_empty() { "封面" } else { hit.album.as_str() }
+                            if l.synced { "同步歌词" } else { "纯文本歌词" }
                         );
                         break;
                     }
@@ -5628,49 +5904,37 @@ fn match_tag_row(
             }
         }
     }
-    if p.cover.is_none() && image_src != 3 {
-        let want_itunes = combo || image_src != 1;
-        let want_caa = combo || image_src == 1 || image_src == 2;
-        let mut covers: Vec<(online::CoverHit, Vec<u8>)> = Vec::new();
-        if want_itunes {
-            covers.extend(online::search_covers_itunes(&row.title, &row.artist, 3));
-        }
-        if want_caa {
-            if let Ok(mut more) = online::search_covers(&row.title, &row.artist, 3, false, true) {
-                covers.append(&mut more);
-            }
-        }
-        if let Some((hit, bytes)) = covers.into_iter().max_by(|(a, _), (b, _)| {
-            dice(&a.release, &row.album).total_cmp(&dice(&b.release, &row.album))
-        }) {
-            p.cover_label = hit.release;
-            p.cover = Some(bytes);
-        }
-    }
 
-    // ---- 歌词 ----
-    let lyr_mode = if combo { 1 } else { lyrics_src };
-    if let Some(c) = best_lyrics(row, lyr_mode, exp_on, cn.as_ref(), &mut notes) {
-        p.lyrics = Some(c.text);
-        p.synced = c.synced;
-        p.lyrics_label = format!(
-            "{} · {}",
-            c.label,
-            if c.synced { "同步歌词" } else { "纯文本歌词" }
-        );
-    }
-
-    if p.cover.is_none() && p.lyrics.is_none() {
+    if p.title.is_none()
+        && p.artist.is_none()
+        && p.album.is_none()
+        && p.cover.is_none()
+        && p.lyrics.is_none()
+    {
         let why = if notes.is_empty() {
-            "没有匹配到封面或歌词".to_string()
+            "候选与当前标签一致，且没有封面或歌词".to_string()
         } else {
-            format!("没有匹配到封面或歌词（{}）", notes.join("；"))
+            format!("没有可写回的内容（{}）", notes.join("；"))
         };
         return Err(why);
     }
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(c) = &cn {
-        parts.push(format!("中文源 {} 条候选", c.hits.len()));
+
+    let mut parts: Vec<String> = vec![format!("匹配度 {:.2}", p.score)];
+    if !best.title.trim().is_empty() {
+        parts.push(format!("{} · {}", best.artist, best.title));
+    }
+    let mut tags: Vec<String> = Vec::new();
+    if p.title.is_some() {
+        tags.push("标题".into());
+    }
+    if p.artist.is_some() {
+        tags.push("艺人".into());
+    }
+    if p.album.is_some() {
+        tags.push("专辑".into());
+    }
+    if !tags.is_empty() {
+        parts.push(format!("标签 {}", tags.join("/")));
     }
     if p.cover.is_some() {
         parts.push(format!(
@@ -5876,9 +6140,27 @@ fn start_tag_save(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             };
             let path = PathBuf::from(&row.path);
             let mut err: Option<String> = None;
-            if let Some(bytes) = p.cover.as_deref() {
-                if let Err(e) = tagwrite::write_cover(&path, backup, Some(bytes)) {
+            let title = p.title.clone().unwrap_or_else(|| row.title.clone());
+            let artist = p.artist.clone().unwrap_or_else(|| row.artist.clone());
+            let album = p.album.clone().unwrap_or_else(|| row.album.clone());
+            if p.title.is_some() || p.artist.is_some() || p.album.is_some() {
+                if let Err(e) = tagwrite::write_fields(
+                    &path,
+                    backup,
+                    &title,
+                    &artist,
+                    &album,
+                    row.year,
+                    row.track_no,
+                ) {
                     err = Some(e);
+                }
+            }
+            if err.is_none() {
+                if let Some(bytes) = p.cover.as_deref() {
+                    if let Err(e) = tagwrite::write_cover(&path, backup, Some(bytes)) {
+                        err = Some(e);
+                    }
                 }
             }
             if err.is_none() {
@@ -5914,9 +6196,9 @@ fn start_tag_save(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             }
             let _ = db.update_track_file(
                 id,
-                &row.title,
-                &row.artist,
-                &row.album,
+                &title,
+                &artist,
+                &album,
                 row.year,
                 row.track_no,
                 mt,
