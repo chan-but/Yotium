@@ -5141,13 +5141,13 @@ export component AppWindow inherits Window {
                 clicked => { root.prev-requested(); }
             }
             Rectangle {
-                // 外圈直径 36：上缘在进度条下缘再留 1px，不再盖住进度条；
+                // 外圈直径 34：上缘在进度条下缘再留 2px，不再盖住进度条；
                 // 圆心保持在 y=37，与两侧控制键的对齐关系不变
-                x: (inner-w - 212px) / 2 + 89px;
-                y: 19px;
-                width: 36px;
-                height: 36px;
-                border-radius: 18px;
+                x: (inner-w - 212px) / 2 + 90px;
+                y: 20px;
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
                 background: b_play.has-hover
                     ? @linear-gradient(135deg, #ab9bff 0%, #7563f0 100%)
                     : @linear-gradient(135deg, #9a89ff 0%, #6450e0 100%);
