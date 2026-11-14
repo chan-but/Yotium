@@ -1255,6 +1255,34 @@ component BrowsePage inherits Rectangle {
     }
 }
 
+// 标签页右侧列表的勾选框：只决定批量匹配跑哪些曲目
+component TagCheck inherits Rectangle {
+    in property <bool> checked: false;
+    callback toggled();
+
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: checked ? #8b7cff : (tc_hover.has-hover ? #ffffff70 : #ffffff40);
+    background: checked ? #8b7cff : transparent;
+
+    if checked : Path {
+        width: 9px;
+        height: 7px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        commands: "M 0 3.5 L 3 6.5 L 9 0";
+        stroke: #ffffff;
+        stroke-width: 1.6px;
+        fill: transparent;
+    }
+
+    tc_hover := TouchArea {
+        clicked => { root.toggled(); }
+    }
+}
+
 // 标签页左栏的可编辑字段：直接改，改动写进待保存，点「保存」才写盘
 component EditField inherits Rectangle {
     in property <string> label: "";
@@ -1307,6 +1335,8 @@ component TagPage inherits Rectangle {
     in property <int> pending: 0;
     /// 批量匹配进行中：按钮变成「停止匹配」
     in property <bool> batch-running: false;
+    /// 右侧列表已勾选的曲目数（批量匹配只跑这些）
+    in property <int> checked-count: 0;
 
     // 左栏：当前选中曲目的标签内容（可直接编辑）
     in-out property <string> d-title: "";
@@ -1342,6 +1372,11 @@ component TagPage inherits Rectangle {
     callback d-field-edited(int, string);
     /// 单击右侧某一行：左栏切换为该曲标签
     callback row-picked(int);
+    /// 勾选框：切换单行勾选 / 全选 / 清空 / 表头反选
+    callback check-toggled(int);
+    callback check-all();
+    callback check-none();
+    callback check-all-toggled();
     callback sort-changed(int);
     callback sort-dir-toggled();
     /// 候选列表：单击选中 / 双击直接确定 / 确定 / 取消
@@ -1637,6 +1672,22 @@ component TagPage inherits Rectangle {
                         vertical-alignment: center;
                     }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
+                    Text {
+                        text: "已勾选 " + root.checked-count;
+                        color: root.checked-count > 0 ? #b4a6ff : #5a5a70;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Capsule {
+                        label: "全选";
+                        can-click: root.total > 0;
+                        clicked => { root.check-all(); }
+                    }
+                    Capsule {
+                        label: "清空";
+                        can-click: root.checked-count > 0;
+                        clicked => { root.check-none(); }
+                    }
                     tag-sort-btn := SortPicker {
                         labels: root.sort-labels;
                         index: root.sort-index;
@@ -1656,8 +1707,14 @@ component TagPage inherits Rectangle {
                 Rectangle {
                     height: 24px;
                     background: transparent;
-                    Text { x: 8px; width: 30px; text: "#"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
-                    Text { x: 54px; width: Math.max(60px, parent.width - 54px - 196px); text: "标题"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
+                    TagCheck {
+                        x: 6px;
+                        y: 4px;
+                        checked: root.checked-count > 0 && root.checked-count >= root.total;
+                        toggled => { root.check-all-toggled(); }
+                    }
+                    Text { x: 26px; width: 26px; text: "#"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
+                    Text { x: 102px; width: Math.max(60px, parent.width - 102px - 196px); text: "标题"; color: #5a5a70; font-size: 12px; vertical-alignment: center; }
                     Text { x: parent.width - 196px; width: 54px; text: "时长"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
                     Text { x: parent.width - 134px; width: 130px; text: "修改时间"; color: #5a5a70; font-size: 12px; horizontal-alignment: end; vertical-alignment: center; }
                 }
@@ -1683,7 +1740,11 @@ component TagPage inherits Rectangle {
                                 : (row.is-current ? #8b7cff1a
                                 : (root.sel-index == root.start + i ? #8b7cff2e : transparent));
 
+                            // 行点击从勾选框右侧开始，避免盖住勾选框
                             tag_hover := TouchArea {
+                                x: 24px;
+                                width: parent.width - 24px;
+                                height: 100%;
                                 clicked => {
                                     root.sel-index = root.start + i;
                                     root.row-picked(root.start + i);
@@ -1699,10 +1760,17 @@ component TagPage inherits Rectangle {
                                 background: #8b7cff;
                             }
 
+                            TagCheck {
+                                x: 6px;
+                                y: 18px;
+                                checked: row.is-selected;
+                                toggled => { root.check-toggled(root.start + i); }
+                            }
+
                             Text {
-                                x: 8px;
+                                x: 26px;
                                 y: 0;
-                                width: 30px;
+                                width: 26px;
                                 height: 100%;
                                 text: root.start + i + 1;
                                 color: row.is-current ? #b4a6ff : #5a5a70;
@@ -1712,7 +1780,7 @@ component TagPage inherits Rectangle {
                             }
 
                             Rectangle {
-                                x: 46px;
+                                x: 58px;
                                 y: 7px;
                                 width: 38px;
                                 height: 38px;
@@ -1728,9 +1796,9 @@ component TagPage inherits Rectangle {
                             }
 
                             Text {
-                                x: 94px;
+                                x: 102px;
                                 y: 8px;
-                                width: Math.max(60px, view.width - 94px - 196px);
+                                width: Math.max(60px, view.width - 102px - 196px);
                                 height: 18px;
                                 text: row.title;
                                 color: row.is-current ? #c9b9ff : #f0f0f5;
@@ -1739,9 +1807,9 @@ component TagPage inherits Rectangle {
                                 wrap: no-wrap;
                             }
                             Text {
-                                x: 94px;
+                                x: 102px;
                                 y: 27px;
-                                width: Math.max(60px, view.width - 94px - 196px);
+                                width: Math.max(60px, view.width - 102px - 196px);
                                 height: 16px;
                                 text: row.sub;
                                 color: #7a7a92;
@@ -3825,6 +3893,8 @@ export component AppWindow inherits Window {
     // ---------- 标签页（route 9）：只做匹配与写回，不播放 ----------
     /// 标签匹配源（设置页选）：0 自动 / 1 只用中文源 / 2 只用 LRCLIB
     in-out property <int> tag-source: 0;
+    /// 标签页右侧列表已勾选数（批量匹配只跑这些）
+    in-out property <int> tag-checked: 0;
     in-out property <string> tag-page-status: "";
     in-out property <bool> tag-page-busy: false;
     /// 已匹配、尚未写盘的曲目数
@@ -3853,6 +3923,11 @@ export component AppWindow inherits Window {
     callback tag-source-changed(int);
     /// 左栏标签项直接编辑：0 标题 / 1 艺人 / 2 专辑 / 3 年份 / 4 音轨号
     callback tag-d-field-edited(int, string);
+    /// 右侧列表勾选：单行切换 / 全选 / 清空 / 表头反选
+    callback tag-check-toggled(int);
+    callback tag-check-all();
+    callback tag-check-none();
+    callback tag-check-all-toggled();
     callback tag-match-requested();
     callback tag-cand-picked(int);
     callback tag-cand-activated(int);
@@ -4191,6 +4266,7 @@ export component AppWindow inherits Window {
             busy: root.tag-page-busy;
             pending: root.tag-pending;
             batch-running: root.tag-batch-running;
+            checked-count: root.tag-checked;
             d-title <=> root.tag-d-title;
             d-artist <=> root.tag-d-artist;
             d-album <=> root.tag-d-album;
@@ -4213,6 +4289,10 @@ export component AppWindow inherits Window {
             sort-index: root.sort-index;
             sort-desc: root.sort-desc;
             d-field-edited(i, t) => { root.tag-d-field-edited(i, t); }
+            check-toggled(i) => { root.tag-check-toggled(i); }
+            check-all => { root.tag-check-all(); }
+            check-none => { root.tag-check-none(); }
+            check-all-toggled => { root.tag-check-all-toggled(); }
             match-clicked => { root.tag-match-requested(); }
             save-clicked => { root.tag-save-requested(); }
             lyrics-edit-clicked => { root.tag-lyrics-edit-requested(); }

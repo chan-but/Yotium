@@ -1916,6 +1916,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_tag_batch_match_requested(move || {
             start_tag_batch_match(&app2, &st);
         });
+        // 右侧列表勾选框：决定批量匹配范围（不影响保存）
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_tag_check_toggled(move |i| {
+            toggle_tag_check(&app2, &st, i);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_tag_check_all(move || {
+            set_tag_check_all(&app2, &st, true);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_tag_check_none(move || {
+            set_tag_check_all(&app2, &st, false);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_tag_check_all_toggled(move || {
+            toggle_tag_check_all(&app2, &st);
+        });
         let app2 = app.clone_strong();
         let st = state.clone();
         app.on_tag_batch_cancel_requested(move || {
@@ -4633,6 +4654,11 @@ fn prepare_route(app: &AppWindow, state: &Rc<RefCell<AppState>>, route: i32) -> 
 fn enter_route(app: &AppWindow, state: &Rc<RefCell<AppState>>, route: i32) {
     // 每次进入页面都刷新左侧导航的数量（收藏/歌单/历史会变）
     sync_nav(app, state);
+    if route == 9 {
+        // 标签页的勾选数（只用于限定批量匹配范围）
+        let n = state.borrow().selected.len();
+        app.set_tag_checked(n as i32);
+    }
     if route == 8 {
         sync_detail(app, state);
         return;
@@ -6315,7 +6341,48 @@ fn apply_tag_cand(app: &AppWindow, state: &Rc<RefCell<AppState>>, sel: i32) {
     });
 }
 
-/// 批量自动匹配：对标签页当前列表逐首取候选并自动选最符合的一条。
+/// 标签页勾选一行：只决定「批量匹配跑哪些」，不影响保存范围。
+fn toggle_tag_check(app: &AppWindow, state: &Rc<RefCell<AppState>>, abs: i32) {
+    let Some(RowData { sel: Sel::Track(id), .. }) = row_at_browse(state, abs.max(0) as usize) else {
+        return;
+    };
+    let count = {
+        let mut g = state.borrow_mut();
+        let s = &mut *g;
+        if !s.selected.remove(&id) {
+            s.selected.insert(id);
+        }
+        patch_selection(&mut s.list, &s.selected);
+        s.selected.len()
+    };
+    app.set_tag_checked(count as i32);
+    dlog(&format!("TAG_CHECK id={id} n={count}"));
+}
+
+/// 标签页全选 / 清空勾选
+fn set_tag_check_all(app: &AppWindow, state: &Rc<RefCell<AppState>>, on: bool) {
+    let count = {
+        let mut g = state.borrow_mut();
+        let s = &mut *g;
+        if on {
+            s.selected = s.list.all_ids.iter().copied().collect();
+        } else {
+            s.selected.clear();
+        }
+        patch_selection(&mut s.list, &s.selected);
+        s.selected.len()
+    };
+    app.set_tag_checked(count as i32);
+    dlog(&format!("TAG_CHECK_ALL on={on} n={count}"));
+}
+
+/// 表头复选框：有勾选就清空，没勾选就全选
+fn toggle_tag_check_all(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    let on = state.borrow().selected.is_empty();
+    set_tag_check_all(app, state, on);
+}
+
+/// 批量自动匹配：对标签页勾选的曲目逐首取候选并自动选最符合的一条。
 /// 和单曲匹配一致，结果只进内存（tag_pending），点「保存」才写文件标签。
 fn start_tag_batch_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     if app.get_tag_page_busy() {
@@ -6323,11 +6390,20 @@ fn start_tag_batch_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     }
     let (ids, db, tx) = {
         let s = state.borrow();
-        (s.list.all_ids.clone(), s.db.clone(), s.meta_tx.clone())
+        // 只跑用户勾选的曲目；一条都没勾就不默认跑全库
+        let ids: Vec<i64> = s
+            .selected
+            .iter()
+            .copied()
+            .filter(|id| s.db.track(*id).is_some())
+            .collect();
+        (ids, s.db.clone(), s.meta_tx.clone())
     };
     let total = ids.len();
     if total == 0 {
-        app.set_tag_page_status("曲库为空，先扫描目录".into());
+        flash_status(app, "先在右侧勾选要批量匹配的曲目");
+        app.set_tag_page_status("先勾选曲目再批量匹配".into());
+        dlog("TAG_BATCH_MATCH_NO_SELECTION");
         return;
     }
     let source = app.get_tag_source();
