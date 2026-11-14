@@ -3097,18 +3097,6 @@ export component AppWindow inherits Window {
 
             Rectangle { horizontal-stretch: 1; background: transparent; }
 
-            Text {
-                height: 28px;
-                text: root.status-text;
-                color: #7a7a92;
-                font-size: 12px;
-                vertical-alignment: center;
-                overflow: elide;
-                wrap: no-wrap;
-            }
-            Rectangle { width: 1px; height: 16px; background: #ffffff14; }
-            Rectangle { width: 10px; background: transparent; }
-
             HorizontalLayout {
                 spacing: 2px;
                 // 系统最小化（真正的窗口最小化，不是进迷你窗）
