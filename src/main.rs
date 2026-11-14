@@ -1823,16 +1823,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // ---- 标签页（route 9） ----
         let app2 = app.clone_strong();
         app.on_tag_image_source_changed(move |i| {
-            app2.set_tag_image_source(i.clamp(0, 3));
+            app2.set_tag_image_source(i.clamp(0, 4));
         });
         let app2 = app.clone_strong();
         app.on_tag_lyrics_source_changed(move |i| {
-            app2.set_tag_lyrics_source(i.clamp(0, 2));
+            app2.set_tag_lyrics_source(i.clamp(0, 3));
         });
         let app2 = app.clone_strong();
-        app.on_tag_combo_toggled(move || {
-            let v = app2.get_tag_combo();
-            app2.set_tag_combo(!v);
+        app.on_tag_combo_tag_changed(move |i| {
+            app2.set_tag_combo_tags(i.clamp(0, 1));
+        });
+        let app2 = app.clone_strong();
+        app.on_tag_combo_cover_changed(move |i| {
+            app2.set_tag_combo_cover(i.clamp(0, 2));
+        });
+        let app2 = app.clone_strong();
+        app.on_tag_combo_lyrics_changed(move |i| {
+            app2.set_tag_combo_lyrics(i.clamp(0, 1));
         });
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -5869,23 +5876,49 @@ struct TagCand {
     lrc: Option<online::LrcHit>,
 }
 
+/// 组合源配置：每个字段各自取一个源。
+/// tags / lyrics：0 中文源，1 LRCLIB；cover：0 中文源，1 iTunes，2 CoverArt。
+#[derive(Clone, Copy, Debug)]
+struct ComboPick {
+    tags: i32,
+    cover: i32,
+    lyrics: i32,
+}
+
+/// 图片源或歌词源选到「组合源」时返回配置，否则 None（走原来的默认源）。
+fn combo_pick(app: &AppWindow) -> Option<ComboPick> {
+    let on = app.get_tag_image_source() == 4 || app.get_tag_lyrics_source() == 3;
+    if !on {
+        return None;
+    }
+    Some(ComboPick {
+        tags: app.get_tag_combo_tags(),
+        cover: app.get_tag_combo_cover(),
+        lyrics: app.get_tag_combo_lyrics(),
+    })
+}
+
 /// 综合匹配：标题 + 艺人 + 时长 + 版本标记一起打分，选出同一个最优候选，
 /// 再把它的标签项、封面、歌词一次填好。单曲与批量都走这里；结果只进内存。
 fn match_tag_row(
     row: &db::TrackRow,
     image_src: i32,
     lyrics_src: i32,
-    combo: bool,
+    combo: Option<ComboPick>,
     exp_on: bool,
 ) -> Result<(i64, PendingTag, String), String> {
-    if (image_src == 3 || lyrics_src == 2) && !exp_on {
+    let need_cn = match combo {
+        Some(c) => c.tags == 0 || c.cover == 0 || c.lyrics == 0,
+        None => image_src == 2 || image_src == 3 || lyrics_src >= 1,
+    };
+    if need_cn && !exp_on {
         return Err("中文实验源未开启：设置 → 网络 → 中文实验源".to_string());
     }
     let mut p = PendingTag::default();
     let mut notes: Vec<String> = Vec::new();
 
-    // 中文源只在需要时问一次：图片/歌词任一用到就查，结果给两边共用
-    let want_cn = exp_on && (combo || image_src >= 2 || lyrics_src >= 1);
+    // 中文源只在需要时问一次：图片/歌词/标签项任一用到就查，结果给三边共用
+    let want_cn = exp_on && need_cn;
     let cn = if want_cn {
         let s = online::search_cn(&row.title, &row.artist, 6);
         for n in &s.notes {
@@ -5896,8 +5929,15 @@ fn match_tag_row(
         None
     };
 
-    let allow_cn = combo || lyrics_src >= 1;
-    let allow_lrc = combo || lyrics_src != 2;
+    // 组合源只查配置里真正用到的源，避免白白等 LRCLIB 超时
+    let allow_cn = match combo {
+        Some(c) => c.tags == 0 || c.lyrics == 0,
+        None => lyrics_src >= 1,
+    };
+    let allow_lrc = match combo {
+        Some(c) => c.tags == 1 || c.lyrics == 1,
+        None => lyrics_src != 2,
+    };
 
     // ---- 候选池：中文源 + LRCLIB，同一套打分标准 ----
     let mut cands: Vec<TagCand> = Vec::new();
@@ -5950,20 +5990,39 @@ fn match_tag_row(
         }
     };
 
-    // ---- 标签项：只带与库里不同的值，保存时合并写回 ----
-    if !best.title.trim().is_empty() && title_key(&best.title) != title_key(&row.title) {
-        p.title = Some(best.title.clone());
-    }
-    if !best.artist.trim().is_empty() && norm_text(&best.artist) != norm_text(&row.artist) {
-        p.artist = Some(best.artist.clone());
-    }
-    if !best.album.trim().is_empty() && norm_text(&best.album) != norm_text(&row.album) {
-        p.album = Some(best.album.clone());
+    // ---- 标签项：组合源时按「标签项来源」挑候选；只带与库里不同的值 ----
+    let tag_best = match combo {
+        Some(c) if c.tags == 1 => cands
+            .iter()
+            .find(|c| c.lrc.is_some() && c.score >= MIN_MATCH_SCORE),
+        Some(_) => cands
+            .iter()
+            .find(|c| c.cn.is_some() && c.score >= MIN_MATCH_SCORE),
+        None => Some(&best),
+    };
+    if let Some(tb) = tag_best {
+        if !tb.title.trim().is_empty() && title_key(&tb.title) != title_key(&row.title) {
+            p.title = Some(tb.title.clone());
+        }
+        if !tb.artist.trim().is_empty() && norm_text(&tb.artist) != norm_text(&row.artist) {
+            p.artist = Some(tb.artist.clone());
+        }
+        if !tb.album.trim().is_empty() && norm_text(&tb.album) != norm_text(&row.album) {
+            p.album = Some(tb.album.clone());
+        }
     }
     p.score = best.score;
 
-    // ---- 封面：优先用最佳候选所在源自带的封面 ----
-    if image_src == 2 || image_src == 3 || combo {
+    // ---- 封面：组合源按「封面来源」；否则沿用原来的图片源规则 ----
+    let (want_cn_cover, want_itunes, want_caa) = match combo {
+        Some(c) => (c.cover == 0, c.cover == 1, c.cover == 2),
+        None => (
+            image_src == 2 || image_src == 3,
+            image_src != 1 && image_src != 3,
+            image_src == 1 || image_src == 2,
+        ),
+    };
+    if want_cn_cover {
         for c in cands.iter().filter(|c| c.score >= MIN_MATCH_SCORE) {
             let Some(hit) = &c.cn else { continue };
             match online::fetch_cn_cover(hit) {
@@ -5980,9 +6039,7 @@ fn match_tag_row(
             }
         }
     }
-    if p.cover.is_none() && image_src != 3 {
-        let want_itunes = combo || image_src != 1;
-        let want_caa = combo || image_src == 1 || image_src == 2;
+    if p.cover.is_none() && (want_itunes || want_caa) {
         let album_ref = if best.album.trim().is_empty() {
             row.album.as_str()
         } else {
@@ -6005,9 +6062,13 @@ fn match_tag_row(
         }
     }
 
-    // ---- 歌词：沿匹配度往下找，最多试 4 条 ----
+    // ---- 歌词：组合源按「歌词来源」；否则按原歌词源 ----
+    let (allow_cn_lyr, allow_lrc_lyr) = match combo {
+        Some(c) => (c.lyrics == 0, c.lyrics == 1),
+        None => (allow_cn, allow_lrc),
+    };
     for c in cands.iter().filter(|c| c.score >= MIN_MATCH_SCORE).take(4) {
-        if allow_lrc {
+        if allow_lrc_lyr {
             if let Some(lrc) = &c.lrc {
                 let text = lrc.synced.clone().unwrap_or_else(|| lrc.plain.clone());
                 if !text.trim().is_empty() {
@@ -6022,7 +6083,7 @@ fn match_tag_row(
                 continue;
             }
         }
-        if allow_cn {
+        if allow_cn_lyr {
             if let Some(hit) = &c.cn {
                 match online::fetch_cn_lyrics(hit) {
                     Ok(l) => {
@@ -6100,13 +6161,13 @@ fn start_tag_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     };
     let image_src = app.get_tag_image_source();
     let lyrics_src = app.get_tag_lyrics_source();
-    let combo = app.get_tag_combo();
+    let combo = combo_pick(app);
     let exp_on = app.get_cfg_exp_source();
     app.set_tag_page_busy(true);
     app.set_tag_page_status("正在匹配…".into());
     let tx = state.borrow().meta_tx.clone();
     dlog(&format!(
-        "TAG_MATCH_START id={id} img={image_src} lrc={lyrics_src} combo={combo} exp={exp_on}"
+        "TAG_MATCH_START id={id} img={image_src} lrc={lyrics_src} combo={combo:?} exp={exp_on}"
     ));
     std::thread::spawn(move || {
         let res = match_tag_row(&row, image_src, lyrics_src, combo, exp_on);
@@ -6131,9 +6192,13 @@ fn start_tag_batch_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     }
     let image_src = app.get_tag_image_source();
     let lyrics_src = app.get_tag_lyrics_source();
-    let combo = app.get_tag_combo();
+    let combo = combo_pick(app);
     let exp_on = app.get_cfg_exp_source();
-    if (image_src == 3 || lyrics_src == 2) && !exp_on {
+    let need_cn = match combo {
+        Some(c) => c.tags == 0 || c.cover == 0 || c.lyrics == 0,
+        None => image_src == 2 || image_src == 3 || lyrics_src >= 1,
+    };
+    if need_cn && !exp_on {
         app.set_tag_page_status("中文实验源未开启：设置 → 网络 → 中文实验源".into());
         return;
     }
@@ -6143,7 +6208,7 @@ fn start_tag_batch_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     app.set_tag_page_busy(true);
     app.set_tag_page_status(format!("批量匹配 0/{total}…").into());
     dlog(&format!(
-        "TAG_BATCH_MATCH_START n={total} img={image_src} lrc={lyrics_src} combo={combo} exp={exp_on}"
+        "TAG_BATCH_MATCH_START n={total} img={image_src} lrc={lyrics_src} combo={combo:?} exp={exp_on}"
     ));
     // 逐首匹配每首要跑十几次网络请求，串行太慢；固定 4 个并发，够快又不至于打爆接口
     let workers = 4usize.min(total);

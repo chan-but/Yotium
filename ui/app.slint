@@ -1281,7 +1281,13 @@ component TagPage inherits Rectangle {
     in property <int> image-index: 0;
     in property <[string]> lyrics-labels;
     in property <int> lyrics-index: 0;
-    in property <bool> combo: false;
+    /// 组合源：图片源 / 歌词源选到「组合源」时显示，分别指定各字段取自哪个源
+    in property <[string]> combo-tag-labels: [];
+    in property <int> combo-tag-index: 0;
+    in property <[string]> combo-cover-labels: [];
+    in property <int> combo-cover-index: 0;
+    in property <[string]> combo-lyrics-labels: [];
+    in property <int> combo-lyrics-index: 0;
     in property <string> status: "";
     in property <bool> busy: false;
     in property <int> pending: 0;
@@ -1309,7 +1315,9 @@ component TagPage inherits Rectangle {
 
     callback image-picked(int);
     callback lyrics-picked(int);
-    callback combo-toggled();
+    callback combo-tag-picked(int);
+    callback combo-cover-picked(int);
+    callback combo-lyrics-picked(int);
     callback match-clicked();
     callback save-clicked();
     callback batch-match-clicked();
@@ -1324,6 +1332,9 @@ component TagPage inherits Rectangle {
     in-out property <bool> img-menu-open: false;
     in-out property <bool> lyr-menu-open: false;
     in-out property <bool> sort-menu-open: false;
+    in-out property <bool> ctag-menu-open: false;
+    in-out property <bool> ccover-menu-open: false;
+    in-out property <bool> clyr-menu-open: false;
 
     opacity: active ? 1.0 : 0.0;
     visible: active;
@@ -1426,14 +1437,70 @@ component TagPage inherits Rectangle {
                     root.sort-menu-open = false;
                 }
             }
-            Capsule {
-                label: root.combo ? "组合源 · 开" : "组合源 · 关";
-                active: root.combo;
-                clicked => { root.combo-toggled(); }
-            }
             Rectangle { horizontal-stretch: 1; background: transparent; }
             Text {
                 text: "匹配只进内存，点「保存」才写文件标签";
+                color: #5a5a70;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+
+        // 组合源配置：组合哪些源、各取什么（图片源/歌词源选到「组合源」时出现）
+        if root.image-index == 4 || root.lyrics-index == 3 : HorizontalLayout {
+            height: 28px;
+            spacing: 8px;
+            Text {
+                text: "组合源";
+                color: #b4a6ff;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            ctag-btn := SortPicker {
+                labels: root.combo-tag-labels;
+                index: root.combo-tag-index;
+                box-width: 148px;
+                open: root.ctag-menu-open;
+                toggled => {
+                    root.ctag-menu-open = !root.ctag-menu-open;
+                    root.ccover-menu-open = false;
+                    root.clyr-menu-open = false;
+                    root.img-menu-open = false;
+                    root.lyr-menu-open = false;
+                    root.sort-menu-open = false;
+                }
+            }
+            ccover-btn := SortPicker {
+                labels: root.combo-cover-labels;
+                index: root.combo-cover-index;
+                box-width: 148px;
+                open: root.ccover-menu-open;
+                toggled => {
+                    root.ccover-menu-open = !root.ccover-menu-open;
+                    root.ctag-menu-open = false;
+                    root.clyr-menu-open = false;
+                    root.img-menu-open = false;
+                    root.lyr-menu-open = false;
+                    root.sort-menu-open = false;
+                }
+            }
+            clyr-btn := SortPicker {
+                labels: root.combo-lyrics-labels;
+                index: root.combo-lyrics-index;
+                box-width: 148px;
+                open: root.clyr-menu-open;
+                toggled => {
+                    root.clyr-menu-open = !root.clyr-menu-open;
+                    root.ctag-menu-open = false;
+                    root.ccover-menu-open = false;
+                    root.img-menu-open = false;
+                    root.lyr-menu-open = false;
+                    root.sort-menu-open = false;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            Text {
+                text: "标签项 / 封面 / 歌词 各自取一个源";
                 color: #5a5a70;
                 font-size: 12px;
                 vertical-alignment: center;
@@ -1766,7 +1833,8 @@ component TagPage inherits Rectangle {
     }
 
     // 来源 / 排序下拉：点击空白关闭
-    if root.img-menu-open || root.lyr-menu-open || root.sort-menu-open : Rectangle {
+    if root.img-menu-open || root.lyr-menu-open || root.sort-menu-open
+        || root.ctag-menu-open || root.ccover-menu-open || root.clyr-menu-open : Rectangle {
         x: 0;
         y: 0;
         width: 100%;
@@ -1778,6 +1846,9 @@ component TagPage inherits Rectangle {
                 root.img-menu-open = false;
                 root.lyr-menu-open = false;
                 root.sort-menu-open = false;
+                root.ctag-menu-open = false;
+                root.ccover-menu-open = false;
+                root.clyr-menu-open = false;
             }
         }
     }
@@ -1818,6 +1889,45 @@ component TagPage inherits Rectangle {
         picked(i) => {
             root.sort-menu-open = false;
             root.sort-changed(i);
+        }
+    }
+    SortMenu {
+        x: 76px;
+        y: 132px;
+        z: 92;
+        labels: root.combo-tag-labels;
+        index: root.combo-tag-index;
+        menu-width: 148px;
+        open: root.ctag-menu-open;
+        picked(i) => {
+            root.ctag-menu-open = false;
+            root.combo-tag-picked(i);
+        }
+    }
+    SortMenu {
+        x: 232px;
+        y: 132px;
+        z: 92;
+        labels: root.combo-cover-labels;
+        index: root.combo-cover-index;
+        menu-width: 148px;
+        open: root.ccover-menu-open;
+        picked(i) => {
+            root.ccover-menu-open = false;
+            root.combo-cover-picked(i);
+        }
+    }
+    SortMenu {
+        x: 388px;
+        y: 132px;
+        z: 92;
+        labels: root.combo-lyrics-labels;
+        index: root.combo-lyrics-index;
+        menu-width: 148px;
+        open: root.clyr-menu-open;
+        picked(i) => {
+            root.clyr-menu-open = false;
+            root.combo-lyrics-picked(i);
         }
     }
 }
@@ -3650,12 +3760,14 @@ export component AppWindow inherits Window {
     callback batch-close();
 
     // ---------- 标签页（route 9）：只做匹配与写回，不播放 ----------
-    /// 图片源：0 iTunes / 1 CoverArt / 2 混合
+    /// 图片源：0 iTunes / 1 CoverArt / 2 混合 / 3 中文实验源 / 4 组合源
     in-out property <int> tag-image-source: 0;
-    /// 歌词源：0 LRCLIB / 1 混合
+    /// 歌词源：0 LRCLIB / 1 混合 / 2 中文实验源 / 3 组合源
     in-out property <int> tag-lyrics-source: 0;
-    /// 组合源：一次匹配同时取封面与歌词，并合并多个来源的候选
-    in-out property <bool> tag-combo: false;
+    /// 组合源配置：标签项 / 封面 / 歌词 各自取哪个源
+    in-out property <int> tag-combo-tags: 0;
+    in-out property <int> tag-combo-cover: 0;
+    in-out property <int> tag-combo-lyrics: 0;
     in-out property <string> tag-page-status: "";
     in-out property <bool> tag-page-busy: false;
     /// 已匹配、尚未写盘的曲目数
@@ -3679,7 +3791,9 @@ export component AppWindow inherits Window {
 
     callback tag-image-source-changed(int);
     callback tag-lyrics-source-changed(int);
-    callback tag-combo-toggled();
+    callback tag-combo-tag-changed(int);
+    callback tag-combo-cover-changed(int);
+    callback tag-combo-lyrics-changed(int);
     callback tag-match-requested();
     callback tag-save-requested();
     /// 左栏歌词行「编辑」：进入歌词编辑页
@@ -4010,11 +4124,16 @@ export component AppWindow inherits Window {
             total: root.route == 9 ? root.rows-total : 0;
             scroll-y <=> root.scroll-recents;
             sel-index <=> root.list-sel;
-            image-labels: ["图片源 · iTunes", "图片源 · CoverArt", "图片源 · 混合", "图片源 · 中文实验源"];
+            image-labels: ["图片源 · iTunes", "图片源 · CoverArt", "图片源 · 混合", "图片源 · 中文实验源", "图片源 · 组合源"];
             image-index: root.tag-image-source;
-            lyrics-labels: ["歌词源 · LRCLIB", "歌词源 · 混合", "歌词源 · 中文实验源"];
+            lyrics-labels: ["歌词源 · LRCLIB", "歌词源 · 混合", "歌词源 · 中文实验源", "歌词源 · 组合源"];
             lyrics-index: root.tag-lyrics-source;
-            combo: root.tag-combo;
+            combo-tag-labels: ["标签项 · 中文源", "标签项 · LRCLIB"];
+            combo-tag-index: root.tag-combo-tags;
+            combo-cover-labels: ["封面 · 中文源", "封面 · iTunes", "封面 · CoverArt"];
+            combo-cover-index: root.tag-combo-cover;
+            combo-lyrics-labels: ["歌词 · 中文源", "歌词 · LRCLIB"];
+            combo-lyrics-index: root.tag-combo-lyrics;
             status: root.tag-page-status;
             busy: root.tag-page-busy;
             pending: root.tag-pending;
@@ -4035,7 +4154,9 @@ export component AppWindow inherits Window {
             sort-desc: root.sort-desc;
             image-picked(i) => { root.tag-image-source-changed(i); }
             lyrics-picked(i) => { root.tag-lyrics-source-changed(i); }
-            combo-toggled => { root.tag-combo-toggled(); }
+            combo-tag-picked(i) => { root.tag-combo-tag-changed(i); }
+            combo-cover-picked(i) => { root.tag-combo-cover-changed(i); }
+            combo-lyrics-picked(i) => { root.tag-combo-lyrics-changed(i); }
             match-clicked => { root.tag-match-requested(); }
             save-clicked => { root.tag-save-requested(); }
             lyrics-edit-clicked => { root.tag-lyrics-edit-requested(); }
