@@ -84,6 +84,9 @@ struct RowData {
     duration: f64,
     cover: Option<u64>,
     is_fav: bool,
+    /// 标签页列：标签格式与文件修改时间（其它页为空）
+    tag_format: String,
+    mtime_text: String,
 }
 
 /// 一份行窗口：模型只装当前窗口内的行，start 是窗口第一个元素的绝对下标
@@ -151,6 +154,31 @@ struct StagedRoute {
     rows: Vec<RowData>,
 }
 
+/// 标签页「标签格式」列：容器后缀 + 该容器常见的标签方案（FLAC · Vorbis 等）
+fn tag_format_label(path: &str) -> String {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let scheme = match ext.as_str() {
+        "FLAC" => "Vorbis",
+        "MP3" => "ID3v2",
+        "M4A" | "MP4" | "AAC" => "MP4",
+        "OGG" | "OPUS" => "Vorbis",
+        "WAV" => "RIFF",
+        "AIFF" | "AIF" => "ID3v2",
+        "APE" => "APE",
+        "WMA" => "ASF",
+        _ => "",
+    };
+    match (ext.is_empty(), scheme.is_empty()) {
+        (true, _) => "—".to_string(),
+        (false, true) => ext,
+        (false, false) => format!("{ext} · {scheme}"),
+    }
+}
+
 fn track_to_row(t: db::TrackRow, fav: &std::collections::HashSet<i64>) -> RowData {
     let is_fav = fav.contains(&t.id);
     RowData {
@@ -161,6 +189,8 @@ fn track_to_row(t: db::TrackRow, fav: &std::collections::HashSet<i64>) -> RowDat
         duration: t.duration,
         cover: t.cover,
         is_fav,
+        tag_format: tag_format_label(&t.path),
+        mtime_text: t.mtime_text,
     }
 }
 
@@ -178,6 +208,8 @@ fn album_to_row(a: db::AlbumRow) -> RowData {
         duration: 0.0,
         cover: a.cover,
         is_fav: false,
+        tag_format: String::new(),
+        mtime_text: String::new(),
     }
 }
 
@@ -190,6 +222,8 @@ fn artist_to_row(a: db::ArtistRow) -> RowData {
         duration: 0.0,
         cover: a.cover,
         is_fav: false,
+        tag_format: String::new(),
+        mtime_text: String::new(),
     }
 }
 
@@ -202,6 +236,8 @@ fn playlist_to_row(p: db::PlaylistRow) -> RowData {
         duration: 0.0,
         cover: None,
         is_fav: false,
+        tag_format: String::new(),
+        mtime_text: String::new(),
     }
 }
 
@@ -249,6 +285,8 @@ fn row_item(
         is_selected,
         artist_parts,
         artist_seps,
+        tag_format: r.tag_format.clone().into(),
+        mtime_text: r.mtime_text.clone().into(),
     }
 }
 
@@ -790,6 +828,8 @@ struct AppState {
     selected: std::collections::HashSet<i64>,
     /// 批量匹配取消标记
     batch_cancel: Option<Arc<AtomicBool>>,
+    /// 标签页：已匹配、尚未写盘的结果（按曲目 id）
+    tag_pending: std::collections::HashMap<i64, PendingTag>,
     // ---- 收听时长统计 ----
     /// 当前这次播放的历史行 id（None 表示没在记录）
     play_log_id: Option<i64>,
@@ -839,6 +879,10 @@ enum MetaEvent {
     Written(Box<Written>),
     /// 批量进度
     Batch { done: usize, total: usize, write: usize, skip: usize, cand: usize, finished: bool },
+    /// 标签页单行匹配结果：(曲目 id, 待保存内容, 状态文案)
+    TagMatch(Box<Result<(i64, PendingTag, String), String>>),
+    /// 标签页保存进度
+    TagSave { done: usize, total: usize, ok: usize, fail: usize, note: String, finished: bool },
 }
 
 struct Written {
@@ -1282,6 +1326,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         select_mode: false,
         selected: std::collections::HashSet::new(),
         batch_cancel: None,
+        tag_pending: std::collections::HashMap::new(),
         play_log_id: None,
         play_accum_ms: 0,
         play_flushed_ms: 0,
@@ -1564,23 +1609,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             dlog(&format!("UI_NOW_OPEN from={from}"));
             nav_to(&app2, &st, 6);
         });
-        let app2 = app.clone_strong();
-        let st = state.clone();
-        app.on_open_recents(move || {
-            nav_to(&app2, &st, 9);
-        });
-        let app2 = app.clone_strong();
-        let st = state.clone();
-        app.on_recents_clear(move || {
-            open_confirm(
-                &app2,
-                &st,
-                7,
-                "清空最近播放",
-                "会清掉全部播放历史，曲目本身不受影响。",
-                "清空",
-            );
-        });
         // ---- 歌单管理 ----
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -1742,14 +1770,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return;
                     }
                 }
-                7 => {
-                    st.borrow().db.clear_history();
-                    dlog("RECENTS_CLEAR");
-                    app2.set_status_text("播放历史已清空".into());
-                    close_modal(&app2, &st);
-                    enter_route(&app2, &st, 9);
-                    return;
-                }
                 _ => {}
             }
             if kind != 0 {
@@ -1782,16 +1802,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         let app2 = app.clone_strong();
         let st = state.clone();
-        app.on_tag_row_requested(move |abs| {
-            let abs = abs.max(0) as usize;
-            if let Some(RowData { sel: Sel::Track(id), .. }) = row_at_browse(&st, abs) {
-                open_tag_editor(&app2, &st, id);
-            }
+        app.on_tag_save(move || {
+            save_editor_fields(&app2, &st);
+        });
+        // ---- 标签页（route 9） ----
+        let app2 = app.clone_strong();
+        app.on_tag_image_source_changed(move |i| {
+            app2.set_tag_image_source(i.clamp(0, 2));
+        });
+        let app2 = app.clone_strong();
+        app.on_tag_lyrics_source_changed(move |i| {
+            app2.set_tag_lyrics_source(i.clamp(0, 1));
+        });
+        let app2 = app.clone_strong();
+        app.on_tag_combo_toggled(move || {
+            let v = app2.get_tag_combo();
+            app2.set_tag_combo(!v);
         });
         let app2 = app.clone_strong();
         let st = state.clone();
-        app.on_tag_save(move || {
-            save_editor_fields(&app2, &st);
+        app.on_tag_match_requested(move || {
+            start_tag_match(&app2, &st);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_tag_save_requested(move || {
+            start_tag_save(&app2, &st);
         });
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -3370,10 +3406,10 @@ fn refresh_total(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     sync_nav(app, state);
 }
 
-/// 左侧竖向导航胶囊的计数：曲库/专辑/艺人/歌单/收藏/最近取条目总数，
+/// 左侧竖向导航胶囊的计数：曲库/专辑/艺人/歌单/收藏取条目总数，
 /// 统计取「累计收听达到曲目时长 N%」的曲目数与这些曲目的累计时长（N 由设置决定）
 fn sync_nav(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
-    let (lib, albums, artists, playlists, favs, recents, stat, stat_ms) = {
+    let (lib, albums, artists, playlists, favs, stat, stat_ms) = {
         let s = state.borrow();
         let (c90, ms) = s.db.completed_at(s.stats_pct as f64 / 100.0);
         (
@@ -3382,7 +3418,6 @@ fn sync_nav(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             s.db.artist_count(),
             s.db.playlists().len(),
             s.db.favorite_count(),
-            s.db.recents_count(),
             c90,
             ms,
         )
@@ -3392,7 +3427,6 @@ fn sync_nav(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     app.set_nav_artist(artists as i32);
     app.set_nav_playlist(playlists as i32);
     app.set_nav_fav(favs as i32);
-    app.set_nav_recents(recents as i32);
     app.set_nav_stat(stat as i32);
     app.set_nav_stat_time(fmt_span(stat_ms).into());
 }
@@ -3721,7 +3755,7 @@ fn locate_current(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 .search_page_sorted(&q, sort, desc, 0, 1_000_000)
                 .iter()
                 .position(|r| r.id == cur),
-            9 => db.recents_sorted(sort, desc, 0, 1_000_000).iter().position(|r| r.id == cur),
+            9 => db.all_ids_sorted(sort, desc).iter().position(|id| *id == cur),
             1 => db
                 .albums_sorted(sort, desc, 0, 1_000_000)
                 .iter()
@@ -4405,21 +4439,10 @@ fn route_meta(state: &Rc<RefCell<AppState>>, route: i32) -> Option<(i32, usize, 
             (5, db.search_count(&q), ids, Vec::new())
         }
         9 => {
-            // 最近播放：整体进内存缓存，队列同序
-            let rows: Vec<RowData> = db
-                .recents_sorted(sort(6), dir(6), 0, SEARCH_LIMIT)
-                .into_iter()
-                .map(|t| track_to_row(t, &s.fav))
-                .collect();
-            let ids: Vec<i64> = rows
-                .iter()
-                .filter_map(|r| match r.sel {
-                    Sel::Track(id) => Some(id),
-                    _ => None,
-                })
-                .collect();
-            let n = rows.len();
-            (0, n, ids, rows)
+            // 标签页：列全库曲目（匹配与写回，不播放）
+            let ids = db.all_ids_sorted(sort(9), dir(9));
+            let n = ids.len();
+            (0, n, ids, Vec::new())
         }
         _ => return None,
     })
@@ -4732,7 +4755,7 @@ fn remove_track_from_context(app: &AppWindow, state: &Rc<RefCell<AppState>>, id:
     dlog(&format!("MENU_REMOVE track={id} library"));
 }
 
-/// 右键菜单动作分发：0 下一首 1 播放 2 加入队列 3 定位到文件 4 移除 5 添加到歌单 6 编辑标签
+/// 右键菜单动作分发：0 下一首 1 播放 2 加入队列 3 定位到文件 4 移除 5 添加到歌单
 fn track_menu_action(app: &AppWindow, state: &Rc<RefCell<AppState>>, action: i32) {
     let id = { state.borrow().menu_id };
     let Some(id) = id else {
@@ -4768,7 +4791,6 @@ fn track_menu_action(app: &AppWindow, state: &Rc<RefCell<AppState>>, action: i32
         3 => locate_track_file(app, state, id),
         4 => remove_track_from_context(app, state, id),
         5 => open_picker(app, state, id),
-        6 => open_tag_editor(app, state, id),
         _ => {}
     }
 }
@@ -4898,6 +4920,16 @@ enum WriteOp {
     Fields { title: String, artist: String, album: String, year: i32, track_no: i32 },
     Lyrics { text: Option<String>, synced: bool, sidecar: bool },
     Cover { bytes: Option<Vec<u8>> },
+}
+
+/// 标签页一次匹配的结果：只放在内存里，点保存才写盘
+#[derive(Clone, Debug, Default)]
+struct PendingTag {
+    cover: Option<Vec<u8>>,
+    cover_label: String,
+    lyrics: Option<String>,
+    lyrics_label: String,
+    synced: bool,
 }
 
 fn file_stamp(path: &std::path::Path) -> (i64, i64) {
@@ -5361,6 +5393,247 @@ fn start_batch(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     });
 }
 
+// ---------------- 标签页（route 9）：匹配与写回 ----------------
+
+/// 标签页当前选中的曲目（列表下标 → 曲目 id）
+fn tag_selected_id(app: &AppWindow, state: &Rc<RefCell<AppState>>) -> Option<i64> {
+    let abs = app.get_list_sel();
+    if abs < 0 {
+        return None;
+    }
+    match row_at_browse(state, abs as usize) {
+        Some(RowData { sel: Sel::Track(id), .. }) => Some(id),
+        _ => None,
+    }
+}
+
+/// 单行匹配：封面按图片源取候选（混合时合并 iTunes 与 CoverArt），
+/// 歌词走 LRCLIB；组合源开启时封面与歌词一起取。结果只进内存。
+fn match_tag_row(
+    row: &db::TrackRow,
+    image_src: i32,
+    _lyrics_src: i32,
+    combo: bool,
+) -> Result<(i64, PendingTag, String), String> {
+    let mut p = PendingTag::default();
+
+    let want_itunes = combo || image_src != 1;
+    let want_caa = combo || image_src == 1 || image_src == 2;
+    let mut covers: Vec<(online::CoverHit, Vec<u8>)> = Vec::new();
+    if want_itunes {
+        covers.extend(online::search_covers_itunes(&row.title, &row.artist, 3));
+    }
+    if want_caa {
+        if let Ok(mut more) = online::search_covers(&row.title, &row.artist, 3, false, true) {
+            covers.append(&mut more);
+        }
+    }
+    if let Some((hit, bytes)) = covers.into_iter().max_by(|(a, _), (b, _)| {
+        dice(&a.release, &row.album).total_cmp(&dice(&b.release, &row.album))
+    }) {
+        p.cover_label = hit.release;
+        p.cover = Some(bytes);
+    }
+
+    if let Ok(hits) = online::search_lyrics(&row.title, &row.artist, &row.album) {
+        if let Some(best) = hits
+            .iter()
+            .max_by(|a, b| match_score(a, row).total_cmp(&match_score(b, row)))
+        {
+            let text = best.synced.clone().unwrap_or_else(|| best.plain.clone());
+            if !text.trim().is_empty() {
+                p.lyrics = Some(text);
+                p.synced = best.synced.is_some();
+                p.lyrics_label = if best.synced.is_some() {
+                    "同步歌词".to_string()
+                } else {
+                    "纯文本歌词".to_string()
+                };
+            }
+        }
+    }
+
+    if p.cover.is_none() && p.lyrics.is_none() {
+        return Err("没有匹配到封面或歌词".to_string());
+    }
+    let mut note = String::new();
+    if p.cover.is_some() {
+        note.push_str(&format!(
+            "封面：{}",
+            if p.cover_label.is_empty() { "已找到" } else { p.cover_label.as_str() }
+        ));
+    }
+    if p.lyrics.is_some() {
+        if !note.is_empty() {
+            note.push_str(" · ");
+        }
+        note.push_str(&p.lyrics_label);
+    }
+    note.push_str("（未保存）");
+    Ok((row.id, p, note))
+}
+
+fn start_tag_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    if app.get_tag_page_busy() {
+        return;
+    }
+    let Some(id) = tag_selected_id(app, state) else {
+        app.set_tag_page_status("先在列表里选一首歌".into());
+        return;
+    };
+    let Some(row) = ({ state.borrow().db.track(id) }) else {
+        app.set_tag_page_status("曲目已不在曲库".into());
+        return;
+    };
+    let image_src = app.get_tag_image_source();
+    let lyrics_src = app.get_tag_lyrics_source();
+    let combo = app.get_tag_combo();
+    app.set_tag_page_busy(true);
+    app.set_tag_page_status("正在匹配…".into());
+    let tx = state.borrow().meta_tx.clone();
+    dlog(&format!(
+        "TAG_MATCH_START id={id} img={image_src} lrc={lyrics_src} combo={combo}"
+    ));
+    std::thread::spawn(move || {
+        let res = match_tag_row(&row, image_src, lyrics_src, combo);
+        let _ = tx.send(MetaEvent::TagMatch(Box::new(res)));
+    });
+}
+
+/// 保存兜底：只有这里会把内存里的匹配结果写进文件标签。
+fn start_tag_save(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    if app.get_tag_page_busy() {
+        return;
+    }
+    let (entries, db, backup, covers_dir, tx, cur, engine_on) = {
+        let mut s = state.borrow_mut();
+        if s.tag_pending.is_empty() {
+            drop(s);
+            app.set_tag_page_status("没有待保存的匹配结果".into());
+            return;
+        }
+        let entries: Vec<(i64, PendingTag)> = s.tag_pending.drain().collect();
+        (
+            entries,
+            s.db.clone(),
+            s.db.setting("tag.backup").map(|v| v != "0").unwrap_or(true),
+            s.covers.dir().to_path_buf(),
+            s.meta_tx.clone(),
+            s.current_id,
+            s.engine.is_some(),
+        )
+    };
+    // 正在播放的文件句柄被占着，写回不安全：留在待保存里，等暂停后再存
+    let (entries, skipped): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|(id, _)| !(engine_on && Some(*id) == cur));
+    if !skipped.is_empty() {
+        let mut s = state.borrow_mut();
+        for (id, p) in skipped.iter() {
+            s.tag_pending.insert(*id, p.clone());
+        }
+        let n = s.tag_pending.len();
+        drop(s);
+        app.set_tag_pending(n as i32);
+    }
+    if entries.is_empty() {
+        app.set_tag_page_status("正在播放的曲目先暂停再保存".into());
+        return;
+    }
+    let total = entries.len();
+    app.set_tag_page_busy(true);
+    app.set_tag_page_status(format!("正在保存 {total} 首…").into());
+    dlog(&format!(
+        "TAG_SAVE_START n={total} skipped={} backup={backup}",
+        skipped.len()
+    ));
+    std::thread::spawn(move || {
+        let mut ok = 0usize;
+        let mut fail = 0usize;
+        for (i, (id, p)) in entries.into_iter().enumerate() {
+            let Some(row) = db.track(id) else {
+                fail += 1;
+                let _ = tx.send(MetaEvent::TagSave {
+                    done: i + 1,
+                    total,
+                    ok,
+                    fail,
+                    note: "曲目已不在曲库".to_string(),
+                    finished: false,
+                });
+                continue;
+            };
+            let path = PathBuf::from(&row.path);
+            let mut err: Option<String> = None;
+            if let Some(bytes) = p.cover.as_deref() {
+                if let Err(e) = tagwrite::write_cover(&path, backup, Some(bytes)) {
+                    err = Some(e);
+                }
+            }
+            if err.is_none() {
+                if let Some(text) = p.lyrics.as_deref() {
+                    if let Err(e) = tagwrite::write_lyrics(&path, backup, Some(text), p.synced) {
+                        err = Some(e);
+                    }
+                }
+            }
+            if let Some(e) = err {
+                fail += 1;
+                let _ = tx.send(MetaEvent::TagSave {
+                    done: i + 1,
+                    total,
+                    ok,
+                    fail,
+                    note: e,
+                    finished: false,
+                });
+                continue;
+            }
+            let (mt, sz) = file_stamp(&path);
+            let mut cover_hash = None;
+            let mut lyrics_db = None;
+            if let Ok(m) = metadata::read_meta(&path) {
+                if let Some(raw) = &m.cover {
+                    let h = covers::fnv64(raw);
+                    if covers::store_thumb(&covers_dir, h, raw) {
+                        cover_hash = Some(h);
+                    }
+                }
+                lyrics_db = m.lyrics.clone();
+            }
+            let _ = db.update_track_file(
+                id,
+                &row.title,
+                &row.artist,
+                &row.album,
+                row.year,
+                row.track_no,
+                mt,
+                sz,
+                cover_hash,
+                lyrics_db.as_deref(),
+            );
+            ok += 1;
+            let _ = tx.send(MetaEvent::TagSave {
+                done: i + 1,
+                total,
+                ok,
+                fail,
+                note: String::new(),
+                finished: false,
+            });
+        }
+        let _ = tx.send(MetaEvent::TagSave {
+            done: total,
+            total,
+            ok,
+            fail,
+            note: String::new(),
+            finished: true,
+        });
+    });
+}
+
 fn drain_meta(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     loop {
         let ev = {
@@ -5619,6 +5892,50 @@ fn handle_meta(app: &AppWindow, state: &Rc<RefCell<AppState>>, ev: MetaEvent) {
                 dlog(&format!(
                     "TAG_BATCH_DONE total={total} write={write} skip={skip} cand={cand} stopped={stopped}"
                 ));
+            }
+        }
+        MetaEvent::TagMatch(payload) => {
+            app.set_tag_page_busy(false);
+            match *payload {
+                Ok((id, p, note)) => {
+                    let n = {
+                        let mut s = state.borrow_mut();
+                        s.tag_pending.insert(id, p);
+                        s.tag_pending.len()
+                    };
+                    app.set_tag_pending(n as i32);
+                    app.set_tag_page_status(note.clone().into());
+                    dlog(&format!("TAG_MATCH id={id} pending={n} note={note}"));
+                }
+                Err(e) => {
+                    app.set_tag_page_status(e.clone().into());
+                    dlog(&format!("TAG_MATCH_FAIL err={e}"));
+                }
+            }
+        }
+        MetaEvent::TagSave { done, total, ok, fail, note, finished } => {
+            if finished {
+                app.set_tag_page_busy(false);
+                let left = state.borrow().tag_pending.len();
+                app.set_tag_pending(left as i32);
+                let msg = if fail == 0 {
+                    format!("已保存 {ok} 首")
+                } else {
+                    format!("已保存 {ok} 首，失败 {fail} 首")
+                };
+                app.set_tag_page_status(msg.into());
+                // 修改时间与封面可能变了：让标签页重新取窗口数据
+                {
+                    let mut s = state.borrow_mut();
+                    s.list.start = usize::MAX;
+                    s.list.rows.clear();
+                    s.list.filled.clear();
+                }
+                dlog(&format!("TAG_SAVE_DONE ok={ok} fail={fail} total={total}"));
+            } else {
+                let extra = if note.is_empty() { String::new() } else { format!("：{note}") };
+                app.set_tag_page_status(format!("正在保存 {done}/{total}{extra}").into());
+                dlog(&format!("TAG_SAVE_ITEM {done}/{total} ok={ok} fail={fail} {note}"));
             }
         }
     }

@@ -33,6 +33,8 @@ pub struct TrackRow {
     pub duration: f64,
     pub cover: Option<u64>,
     pub lyrics: Option<String>,
+    /// 文件修改时间（本地时区，YYYY-MM-DD HH:MM），标签页「修改时间」列直接展示
+    pub mtime_text: String,
 }
 
 /// 统计页 Top 榜条目
@@ -262,15 +264,18 @@ fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRow> {
         duration: r.get(10)?,
         cover: r.get::<_, Option<i64>>(11)?.map(|v| v as u64),
         lyrics: r.get(12)?,
+        mtime_text: r.get(13)?,
     })
 }
 
-const TRACK_COLS: &str =
-    "id, path, title, artist, album, album_artist, track_no, disc_no, year, genre, duration, cover, lyrics";
+const TRACK_COLS: &str = "id, path, title, artist, album, album_artist, track_no, disc_no, \
+     year, genre, duration, cover, lyrics, \
+     COALESCE(strftime('%Y-%m-%d %H:%M', mtime, 'unixepoch', 'localtime'), '')";
 
 /// 与 TRACK_COLS 同序，但带上 t. 前缀：JOIN track_artists 时 artist 列会重名
 const TRACK_COLS_T: &str = "t.id, t.path, t.title, t.artist, t.album, t.album_artist, \
-     t.track_no, t.disc_no, t.year, t.genre, t.duration, t.cover, t.lyrics";
+     t.track_no, t.disc_no, t.year, t.genre, t.duration, t.cover, t.lyrics, \
+     COALESCE(strftime('%Y-%m-%d %H:%M', t.mtime, 'unixepoch', 'localtime'), '')";
 
 /// 按当前规则重建整张艺人拆分表（老库升级 / 修复用）
 pub fn rebuild_track_artists(conn: &Connection) -> rusqlite::Result<()> {

@@ -92,7 +92,10 @@ where
         }
     ));
 
-    fs::copy(path, &tmp).map_err(|e| format!("复制到临时文件失败：{e}"))?;
+    // 先显式探一次目录可写：失败时能分清是目录权限还是源文件读取问题
+    std::fs::File::create(&tmp)
+        .map_err(|e| format!("无法在歌曲目录创建临时文件（{}）：{e}", parent.display()))?;
+    fs::copy(path, &tmp).map_err(|e| format!("复制到临时文件失败（{}）：{e}", path.display()))?;
 
     let result = (|| -> Result<(), String> {
         let mut tagged = lofty::read_from_path(&tmp).map_err(|e| format!("读取文件失败：{e}"))?;
