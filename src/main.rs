@@ -1376,8 +1376,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.set_cfg_lrclib(db.setting("net.lrclib").map(|v| v != "0").unwrap_or(true));
     app.set_cfg_itunes(db.setting("net.itunes").map(|v| v != "0").unwrap_or(true));
     app.set_cfg_coverart(db.setting("net.coverart").map(|v| v != "0").unwrap_or(true));
-    app.set_cfg_exp_source(db.setting("net.exp").map(|v| v == "1").unwrap_or(false));
+    app.set_cfg_exp_source(db.setting("net.exp").map(|v| v == "1").unwrap_or(true));
     app.set_cfg_tag_backup(db.setting("tag.backup").map(|v| v != "0").unwrap_or(true));
+    // 标签匹配源：默认「自动」（中文源优先，失败再退 LRCLIB），用户不用配
+    app.set_tag_source(
+        db.setting("tag.source")
+            .and_then(|v| v.parse::<i32>().ok())
+            .map(|v| v.clamp(TAG_SOURCE_AUTO, TAG_SOURCE_LRC))
+            .unwrap_or(TAG_SOURCE_AUTO),
+    );
     app.set_about_text(
         format!(
             "Yotium {} · Rust + Slint 1.18 · 原生窗口（无 WebView）· 数据目录 {}",
@@ -1828,25 +1835,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             save_editor_fields(&app2, &st);
         });
         // ---- 标签页（route 9） ----
+        // 标签匹配源改在设置页选，内存里只保存一个 0/1/2
         let app2 = app.clone_strong();
-        app.on_tag_image_source_changed(move |i| {
-            app2.set_tag_image_source(i.clamp(0, 4));
+        let st = state.clone();
+        app.on_tag_source_changed(move |i| {
+            let v = i.clamp(TAG_SOURCE_AUTO, TAG_SOURCE_LRC);
+            app2.set_tag_source(v);
+            let _ = st.borrow().db.set_setting("tag.source", &v.to_string());
+            dlog(&format!("TAG_SOURCE_SET v={v}"));
         });
+        // 左栏标签项直接编辑：改动只进内存，点「保存」才写盘
         let app2 = app.clone_strong();
-        app.on_tag_lyrics_source_changed(move |i| {
-            app2.set_tag_lyrics_source(i.clamp(0, 3));
-        });
-        let app2 = app.clone_strong();
-        app.on_tag_combo_tag_changed(move |i| {
-            app2.set_tag_combo_tags(i.clamp(0, 1));
-        });
-        let app2 = app.clone_strong();
-        app.on_tag_combo_cover_changed(move |i| {
-            app2.set_tag_combo_cover(i.clamp(0, 2));
-        });
-        let app2 = app.clone_strong();
-        app.on_tag_combo_lyrics_changed(move |i| {
-            app2.set_tag_combo_lyrics(i.clamp(0, 1));
+        let st = state.clone();
+        app.on_tag_d_field_edited(move |i, text| {
+            edit_tag_field(&app2, &st, i, text.to_string());
         });
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -5086,6 +5088,9 @@ struct PendingTag {
     title: Option<String>,
     artist: Option<String>,
     album: Option<String>,
+    /// 手工改过的年份 / 音轨号（None = 没改）
+    year: Option<i32>,
+    track_no: Option<i32>,
     cover: Option<Vec<u8>>,
     cover_label: String,
     lyrics: Option<String>,
@@ -5246,6 +5251,12 @@ fn load_tag_detail(app: &AppWindow, state: &Rc<RefCell<AppState>>, id: i64) {
                 if p.album.is_some() {
                     what.push("专辑");
                 }
+                if p.year.is_some() {
+                    what.push("年份");
+                }
+                if p.track_no.is_some() {
+                    what.push("音轨号");
+                }
                 if p.cover.is_some() {
                     what.push("封面");
                 }
@@ -5274,10 +5285,18 @@ fn load_tag_detail(app: &AppWindow, state: &Rc<RefCell<AppState>>, id: i64) {
     app.set_tag_d_title(title.into());
     app.set_tag_d_artist(artist.into());
     app.set_tag_d_album(album.into());
-    app.set_tag_d_year(if t.year > 0 { t.year.to_string() } else { String::new() }.into());
-    app.set_tag_d_track(
-        if t.track_no > 0 { t.track_no.to_string() } else { String::new() }.into(),
-    );
+    let year = p
+        .and_then(|p| p.year)
+        .map(|y| if y > 0 { y.to_string() } else { String::new() })
+        .unwrap_or_else(|| if t.year > 0 { t.year.to_string() } else { String::new() });
+    let track = p
+        .and_then(|p| p.track_no)
+        .map(|n| if n > 0 { n.to_string() } else { String::new() })
+        .unwrap_or_else(|| {
+            if t.track_no > 0 { t.track_no.to_string() } else { String::new() }
+        });
+    app.set_tag_d_year(year.into());
+    app.set_tag_d_track(track.into());
     let pend_lyrics = p.and_then(|p| p.lyrics.clone());
     match &pend_lyrics {
         Some(text) => {
@@ -5323,6 +5342,82 @@ fn clear_tag_detail(app: &AppWindow) {
     app.set_tag_d_has_cover(false);
     app.set_tag_d_note("".into());
     app.set_tag_cover_overwrite(false);
+}
+
+/// 左栏标签项直接编辑：改动写进待保存，点「保存」才写盘。
+/// idx：0 标题 / 1 艺人 / 2 专辑 / 3 年份 / 4 音轨号。
+fn edit_tag_field(app: &AppWindow, state: &Rc<RefCell<AppState>>, idx: i32, text: String) {
+    let Some(id) = ({ state.borrow().tag_detail_id }) else {
+        return;
+    };
+    let Some(row) = ({ state.borrow().db.track(id) }) else {
+        return;
+    };
+    let text = text.trim().to_string();
+    let n = {
+        let mut s = state.borrow_mut();
+        {
+            let p = s.tag_pending.entry(id).or_default();
+            match idx {
+                0 => {
+                    p.title = if !text.is_empty() && title_key(&text) != title_key(&row.title) {
+                        Some(text.clone())
+                    } else {
+                        None
+                    }
+                }
+                1 => {
+                    p.artist = if !text.is_empty() && norm_text(&text) != norm_text(&row.artist) {
+                        Some(text.clone())
+                    } else {
+                        None
+                    }
+                }
+                2 => {
+                    p.album = if !text.is_empty() && norm_text(&text) != norm_text(&row.album) {
+                        Some(text.clone())
+                    } else {
+                        None
+                    }
+                }
+                3 => {
+                    let y = text.parse::<i32>().unwrap_or(0).clamp(0, 9999);
+                    p.year = if y != row.year { Some(y) } else { None };
+                }
+                4 => {
+                    let t = text.parse::<i32>().unwrap_or(0).clamp(0, 9999);
+                    p.track_no = if t != row.track_no { Some(t) } else { None };
+                }
+                _ => return,
+            }
+        }
+        // 改回原值且没有封面/歌词时，清掉这条待保存，避免虚高
+        if let Some(p) = s.tag_pending.get(&id) {
+            if p.title.is_none()
+                && p.artist.is_none()
+                && p.album.is_none()
+                && p.year.is_none()
+                && p.track_no.is_none()
+                && p.cover.is_none()
+                && p.lyrics.is_none()
+            {
+                s.tag_pending.remove(&id);
+            }
+        }
+        s.tag_pending.len()
+    };
+    app.set_tag_pending(n as i32);
+    let name = match idx {
+        0 => "标题",
+        1 => "艺人",
+        2 => "专辑",
+        3 => "年份",
+        4 => "音轨号",
+        _ => "",
+    };
+    app.set_tag_page_status(format!("已改「{name}」，点「保存」写回").into());
+    app.set_tag_d_note(format!("已改「{name}」· 待保存").into());
+    dlog(&format!("TAG_FIELD_EDIT id={id} field={name} value={text} pending={n}"));
 }
 
 fn finish_written(
@@ -5940,53 +6035,26 @@ struct TagCand {
     lrc: Option<online::LrcHit>,
 }
 
-/// 组合源配置：每个字段各自取一个源。
-/// tags / lyrics：0 中文源，1 LRCLIB；cover：0 中文源，1 iTunes，2 CoverArt。
-#[derive(Clone, Copy, Debug)]
-struct ComboPick {
-    tags: i32,
-    cover: i32,
-    lyrics: i32,
-}
+/// 标签匹配源（在设置页选）：0 自动（中文源优先，中文源没结果再用 LRCLIB）/ 1 只用中文源 / 2 只用 LRCLIB。
+const TAG_SOURCE_AUTO: i32 = 0;
+const TAG_SOURCE_CN: i32 = 1;
+const TAG_SOURCE_LRC: i32 = 2;
 
-/// 图片源或歌词源选到「组合源」时返回配置，否则 None（走原来的默认源）。
-fn combo_pick(app: &AppWindow) -> Option<ComboPick> {
-    let on = app.get_tag_image_source() == 4 || app.get_tag_lyrics_source() == 3;
-    if !on {
-        return None;
-    }
-    Some(ComboPick {
-        tags: app.get_tag_combo_tags(),
-        cover: app.get_tag_combo_cover(),
-        lyrics: app.get_tag_combo_lyrics(),
-    })
-}
-
-/// 从配置用到的源收集候选：中文源 + LRCLIB，同一套综合打分，按匹配度降序。
+/// 从配置的源收集候选：同一套综合打分，按匹配度降序。
 /// 只保留 >= CAND_MIN_SCORE 的前 CAND_MAX 条。
 fn collect_cands(
     row: &db::TrackRow,
-    image_src: i32,
-    lyrics_src: i32,
-    combo: Option<ComboPick>,
+    source: i32,
     exp_on: bool,
 ) -> Result<(Vec<TagCand>, Vec<String>), String> {
-    let need_cn = match combo {
-        Some(c) => c.tags == 0 || c.cover == 0 || c.lyrics == 0,
-        None => image_src == 2 || image_src == 3 || lyrics_src >= 1,
-    };
-    if need_cn && !exp_on {
-        return Err("中文实验源未开启：设置 → 网络 → 中文实验源".to_string());
+    if source == TAG_SOURCE_CN && !exp_on {
+        return Err("中文源已在设置里关闭：设置 → 在线歌词与封面源".to_string());
     }
-    let allow_cn = need_cn;
-    let allow_lrc = match combo {
-        Some(c) => c.tags == 1 || c.lyrics == 1,
-        None => lyrics_src != 2,
-    };
     let mut notes: Vec<String> = Vec::new();
     let mut cands: Vec<TagCand> = Vec::new();
 
-    if allow_cn {
+    let want_cn = source == TAG_SOURCE_CN || (source == TAG_SOURCE_AUTO && exp_on);
+    if want_cn {
         let s = online::search_cn(&row.title, &row.artist, 6);
         notes.extend(s.notes.iter().cloned());
         for (hit, sc) in cn_ranked(&s, row) {
@@ -6004,7 +6072,10 @@ fn collect_cands(
             });
         }
     }
-    if allow_lrc {
+    // 自动模式下中文源已经有像样候选，就不再等可能超时的 LRCLIB
+    let cn_ok = cands.iter().any(|c| c.score >= MIN_MATCH_SCORE);
+    let want_lrc = source == TAG_SOURCE_LRC || (source == TAG_SOURCE_AUTO && !cn_ok);
+    if want_lrc {
         match online::search_lyrics(&row.title, &row.artist, &row.album) {
             Ok(hits) => {
                 for h in hits {
@@ -6128,6 +6199,12 @@ fn pending_note(cand: &TagCand, p: &PendingTag, notes: &[String]) -> String {
     if p.album.is_some() {
         tags.push("专辑");
     }
+    if p.year.is_some() {
+        tags.push("年份");
+    }
+    if p.track_no.is_some() {
+        tags.push("音轨号");
+    }
     if !tags.is_empty() {
         parts.push(format!("标签 {}", tags.join("/")));
     }
@@ -6150,12 +6227,10 @@ fn pending_note(cand: &TagCand, p: &PendingTag, notes: &[String]) -> String {
 /// 批量匹配用：取综合匹配度最高的一条候选并自动应用（不弹候选列表）。
 fn match_tag_row(
     row: &db::TrackRow,
-    image_src: i32,
-    lyrics_src: i32,
-    combo: Option<ComboPick>,
+    source: i32,
     exp_on: bool,
 ) -> Result<(i64, PendingTag, String), String> {
-    let (mut cands, _notes) = collect_cands(row, image_src, lyrics_src, combo, exp_on)?;
+    let (mut cands, _notes) = collect_cands(row, source, exp_on)?;
     let top = cands[0].score;
     if top < MIN_MATCH_SCORE {
         return Err(format!("最高候选匹配度 {top:.2}，艺人/时长/版本不符，已拒绝"));
@@ -6192,24 +6267,20 @@ fn start_tag_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         app.set_tag_page_status("曲目已不在曲库".into());
         return;
     };
-    let image_src = app.get_tag_image_source();
-    let lyrics_src = app.get_tag_lyrics_source();
-    let combo = combo_pick(app);
+    let source = app.get_tag_source();
     let exp_on = app.get_cfg_exp_source();
     app.set_tag_page_busy(true);
     app.set_tag_page_status("正在匹配，稍后从候选里选一条…".into());
     let tx = state.borrow().meta_tx.clone();
     dlog(&format!(
-        "TAG_MATCH_START id={id} img={image_src} lrc={lyrics_src} combo={combo:?} exp={exp_on}"
+        "TAG_MATCH_START id={id} source={source} exp={exp_on}"
     ));
     std::thread::spawn(move || {
         // 单曲匹配不再自动拍板：把候选连同各自的封面交给用户自己选
-        let res = collect_cands(&row, image_src, lyrics_src, combo, exp_on).map(
-            |(mut cands, _notes)| {
-                fill_covers(&mut cands, CAND_MAX);
-                (id, cands)
-            },
-        );
+        let res = collect_cands(&row, source, exp_on).map(|(mut cands, _notes)| {
+            fill_covers(&mut cands, CAND_MAX);
+            (id, cands)
+        });
         let _ = tx.send(MetaEvent::TagCands(Box::new(res)));
     });
 }
@@ -6259,16 +6330,10 @@ fn start_tag_batch_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         app.set_tag_page_status("曲库为空，先扫描目录".into());
         return;
     }
-    let image_src = app.get_tag_image_source();
-    let lyrics_src = app.get_tag_lyrics_source();
-    let combo = combo_pick(app);
+    let source = app.get_tag_source();
     let exp_on = app.get_cfg_exp_source();
-    let need_cn = match combo {
-        Some(c) => c.tags == 0 || c.cover == 0 || c.lyrics == 0,
-        None => image_src == 2 || image_src == 3 || lyrics_src >= 1,
-    };
-    if need_cn && !exp_on {
-        app.set_tag_page_status("中文实验源未开启：设置 → 网络 → 中文实验源".into());
+    if source == TAG_SOURCE_CN && !exp_on {
+        app.set_tag_page_status("中文源已在设置里关闭：设置 → 在线歌词与封面源".into());
         return;
     }
     let cancel = Arc::new(AtomicBool::new(false));
@@ -6277,7 +6342,7 @@ fn start_tag_batch_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     app.set_tag_page_busy(true);
     app.set_tag_page_status(format!("批量匹配 0/{total}…").into());
     dlog(&format!(
-        "TAG_BATCH_MATCH_START n={total} img={image_src} lrc={lyrics_src} combo={combo:?} exp={exp_on}"
+        "TAG_BATCH_MATCH_START n={total} source={source} exp={exp_on}"
     ));
     // 逐首匹配每首要跑十几次网络请求，串行太慢；固定 4 个并发，够快又不至于打爆接口
     let workers = 4usize.min(total);
@@ -6307,7 +6372,7 @@ fn start_tag_batch_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 }
                 let id = ids[i];
                 match db.track(id) {
-                    Some(row) => match match_tag_row(&row, image_src, lyrics_src, combo, exp_on) {
+                    Some(row) => match match_tag_row(&row, source, exp_on) {
                         Ok((id, p, _note)) => {
                             ok_n.fetch_add(1, Ordering::Relaxed);
                             let _ = tx.send(MetaEvent::TagBatchItem(Box::new((id, p))));
@@ -6415,15 +6480,22 @@ fn start_tag_save(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             let title = p.title.clone().unwrap_or_else(|| row.title.clone());
             let artist = p.artist.clone().unwrap_or_else(|| row.artist.clone());
             let album = p.album.clone().unwrap_or_else(|| row.album.clone());
-            if p.title.is_some() || p.artist.is_some() || p.album.is_some() {
+            let year = p.year.unwrap_or(row.year);
+            let track_no = p.track_no.unwrap_or(row.track_no);
+            if p.title.is_some()
+                || p.artist.is_some()
+                || p.album.is_some()
+                || p.year.is_some()
+                || p.track_no.is_some()
+            {
                 if let Err(e) = tagwrite::write_fields(
                     &path,
                     backup,
                     &title,
                     &artist,
                     &album,
-                    row.year,
-                    row.track_no,
+                    year,
+                    track_no,
                 ) {
                     err = Some(e);
                 }
@@ -6471,8 +6543,8 @@ fn start_tag_save(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 &title,
                 &artist,
                 &album,
-                row.year,
-                row.track_no,
+                year,
+                track_no,
                 mt,
                 sz,
                 cover_hash,

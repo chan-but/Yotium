@@ -1255,29 +1255,41 @@ component BrowsePage inherits Rectangle {
     }
 }
 
-// 标签详情里的一行「字段名 + 值」
-component FieldRow inherits Rectangle {
+// 标签页左栏的可编辑字段：直接改，改动写进待保存，点「保存」才写盘
+component EditField inherits Rectangle {
     in property <string> label: "";
-    in property <string> value: "";
-    height: 22px;
-    background: transparent;
+    in-out property <string> value: "";
+    in property <bool> strong: false;
+    callback edited(string);
+
+    height: strong ? 30px : 26px;
+    border-radius: 6px;
+    background: #ffffff08;
+    border-width: 1px;
+    border-color: #ffffff0f;
+
     HorizontalLayout {
-        spacing: 8px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
         Text {
-            width: 48px;
+            width: 42px;
             text: root.label;
             color: #6a6a80;
-            font-size: 12px;
+            font-size: 11px;
             vertical-alignment: center;
         }
-        Text {
+        TextInput {
             horizontal-stretch: 1;
-            text: root.value == "" ? "—" : root.value;
-            color: root.value == "" ? #4a4a5c : #b8b8c8;
-            font-size: 12px;
+            height: 100%;
+            text <=> root.value;
+            color: root.strong ? #f0f0f5 : #dcdce8;
+            font-size: root.strong ? 14px : 12px;
+            font-weight: root.strong ? 700 : 400;
+            single-line: true;
             vertical-alignment: center;
-            overflow: elide;
-            wrap: no-wrap;
+            edited => { root.edited(root.value); }
+            accepted => { root.edited(root.value); }
         }
     }
 }
@@ -1290,29 +1302,18 @@ component TagPage inherits Rectangle {
     in property <int> total: 0;
     in-out property <length> scroll-y: 0px;
     in-out property <int> sel-index: -1;
-    in property <[string]> image-labels;
-    in property <int> image-index: 0;
-    in property <[string]> lyrics-labels;
-    in property <int> lyrics-index: 0;
-    /// 组合源：图片源 / 歌词源选到「组合源」时显示，分别指定各字段取自哪个源
-    in property <[string]> combo-tag-labels: [];
-    in property <int> combo-tag-index: 0;
-    in property <[string]> combo-cover-labels: [];
-    in property <int> combo-cover-index: 0;
-    in property <[string]> combo-lyrics-labels: [];
-    in property <int> combo-lyrics-index: 0;
     in property <string> status: "";
     in property <bool> busy: false;
     in property <int> pending: 0;
     /// 批量匹配进行中：按钮变成「停止匹配」
     in property <bool> batch-running: false;
 
-    // 左栏：当前选中曲目的标签内容
-    in property <string> d-title: "";
-    in property <string> d-artist: "";
-    in property <string> d-album: "";
-    in property <string> d-year: "";
-    in property <string> d-track: "";
+    // 左栏：当前选中曲目的标签内容（可直接编辑）
+    in-out property <string> d-title: "";
+    in-out property <string> d-artist: "";
+    in-out property <string> d-album: "";
+    in-out property <string> d-year: "";
+    in-out property <string> d-track: "";
     in property <string> d-lyrics: "";
     in property <bool> d-has-lyrics: false;
     in property <image> d-cover;
@@ -1331,17 +1332,14 @@ component TagPage inherits Rectangle {
     in property <int> sort-index: 0;
     in property <bool> sort-desc: false;
 
-    callback image-picked(int);
-    callback lyrics-picked(int);
-    callback combo-tag-picked(int);
-    callback combo-cover-picked(int);
-    callback combo-lyrics-picked(int);
     callback match-clicked();
     callback save-clicked();
     callback batch-match-clicked();
     callback batch-cancel-clicked();
     /// 歌词行「编辑」：打开当前曲目的歌词编辑页
     callback lyrics-edit-clicked();
+    /// 左栏标签项直接编辑：0 标题 / 1 艺人 / 2 专辑 / 3 年份 / 4 音轨号
+    callback d-field-edited(int, string);
     /// 单击右侧某一行：左栏切换为该曲标签
     callback row-picked(int);
     callback sort-changed(int);
@@ -1352,12 +1350,7 @@ component TagPage inherits Rectangle {
     callback cand-confirmed();
     callback cand-cancelled();
 
-    in-out property <bool> img-menu-open: false;
-    in-out property <bool> lyr-menu-open: false;
     in-out property <bool> sort-menu-open: false;
-    in-out property <bool> ctag-menu-open: false;
-    in-out property <bool> ccover-menu-open: false;
-    in-out property <bool> clyr-menu-open: false;
 
     opacity: active ? 1.0 : 0.0;
     visible: active;
@@ -1438,92 +1431,15 @@ component TagPage inherits Rectangle {
         HorizontalLayout {
             height: 28px;
             spacing: 8px;
-            img-btn := SortPicker {
-                labels: root.image-labels;
-                index: root.image-index;
-                box-width: 168px;
-                open: root.img-menu-open;
-                toggled => {
-                    root.img-menu-open = !root.img-menu-open;
-                    root.lyr-menu-open = false;
-                    root.sort-menu-open = false;
-                }
-            }
-            lyr-btn := SortPicker {
-                labels: root.lyrics-labels;
-                index: root.lyrics-index;
-                box-width: 168px;
-                open: root.lyr-menu-open;
-                toggled => {
-                    root.lyr-menu-open = !root.lyr-menu-open;
-                    root.img-menu-open = false;
-                    root.sort-menu-open = false;
-                }
-            }
-            Rectangle { horizontal-stretch: 1; background: transparent; }
             Text {
-                text: "匹配只进内存，点「保存」才写文件标签";
+                text: "标签项可直接改，改完点「保存」写回；匹配源在设置页";
                 color: #5a5a70;
                 font-size: 12px;
                 vertical-alignment: center;
             }
-        }
-
-        // 组合源配置：组合哪些源、各取什么（图片源/歌词源选到「组合源」时出现）
-        if root.image-index == 4 || root.lyrics-index == 3 : HorizontalLayout {
-            height: 28px;
-            spacing: 8px;
-            Text {
-                text: "组合源";
-                color: #b4a6ff;
-                font-size: 12px;
-                vertical-alignment: center;
-            }
-            ctag-btn := SortPicker {
-                labels: root.combo-tag-labels;
-                index: root.combo-tag-index;
-                box-width: 148px;
-                open: root.ctag-menu-open;
-                toggled => {
-                    root.ctag-menu-open = !root.ctag-menu-open;
-                    root.ccover-menu-open = false;
-                    root.clyr-menu-open = false;
-                    root.img-menu-open = false;
-                    root.lyr-menu-open = false;
-                    root.sort-menu-open = false;
-                }
-            }
-            ccover-btn := SortPicker {
-                labels: root.combo-cover-labels;
-                index: root.combo-cover-index;
-                box-width: 148px;
-                open: root.ccover-menu-open;
-                toggled => {
-                    root.ccover-menu-open = !root.ccover-menu-open;
-                    root.ctag-menu-open = false;
-                    root.clyr-menu-open = false;
-                    root.img-menu-open = false;
-                    root.lyr-menu-open = false;
-                    root.sort-menu-open = false;
-                }
-            }
-            clyr-btn := SortPicker {
-                labels: root.combo-lyrics-labels;
-                index: root.combo-lyrics-index;
-                box-width: 148px;
-                open: root.clyr-menu-open;
-                toggled => {
-                    root.clyr-menu-open = !root.clyr-menu-open;
-                    root.ctag-menu-open = false;
-                    root.ccover-menu-open = false;
-                    root.img-menu-open = false;
-                    root.lyr-menu-open = false;
-                    root.sort-menu-open = false;
-                }
-            }
             Rectangle { horizontal-stretch: 1; background: transparent; }
             Text {
-                text: "标签项 / 封面 / 歌词 各自取一个源";
+                text: "匹配只进内存，点「保存」才写文件标签";
                 color: #5a5a70;
                 font-size: 12px;
                 vertical-alignment: center;
@@ -1556,90 +1472,105 @@ component TagPage inherits Rectangle {
                         padding-bottom: 16px;
                         spacing: 10px;
 
-                        // 封面 + 右下角「覆盖」复选
-                        Rectangle {
+                        // 封面：边长是原来的一半（正方形，面积约 1/4），完整等比、留白居中，不裁不拉伸
+                        HorizontalLayout {
                             width: 100%;
-                            height: self.width;
-                            border-radius: 10px;
-                            background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
-                            clip: true;
-
-                            if root.d-has-cover : Image {
-                                width: 100%;
-                                height: 100%;
-                                source: root.d-cover;
-                                image-fit: cover;
-                            }
-                            if !root.d-has-cover : Text {
-                                width: 100%;
-                                height: 100%;
-                                text: "无封面";
-                                color: #5a5a70;
-                                font-size: 13px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
+                            alignment: center;
 
                             Rectangle {
-                                x: parent.width - self.width - 10px;
-                                y: parent.height - self.height - 10px;
-                                width: 74px;
-                                height: 26px;
-                                border-radius: 999px;
-                                background: #0b0b10cc;
-                                border-width: 1px;
-                                border-color: root.cover-overwrite ? #8b7cffa8 : #ffffff1f;
+                                width: 144px;
+                                height: 144px;
+                                border-radius: 10px;
+                                background: @linear-gradient(150deg, #24202f 0%, #1a1a23 100%);
+                                clip: true;
 
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    spacing: 6px;
-                                    Rectangle {
-                                        width: 14px;
-                                        height: 14px;
-                                        border-radius: 4px;
-                                        border-width: 1px;
-                                        border-color: root.cover-overwrite ? #8b7cff : #ffffff40;
-                                        background: root.cover-overwrite ? #8b7cff : transparent;
-                                    }
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: "覆盖";
-                                        color: root.cover-overwrite ? #e9e3ff : #b8b8c8;
-                                        font-size: 12px;
-                                        vertical-alignment: center;
-                                    }
+                                if root.d-has-cover : Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: root.d-cover;
+                                    image-fit: contain;
                                 }
-                                TouchArea {
-                                    clicked => { root.cover-overwrite = !root.cover-overwrite; }
+                                if !root.d-has-cover : Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: "无封面";
+                                    color: #5a5a70;
+                                    font-size: 13px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                Rectangle {
+                                    x: parent.width - self.width - 8px;
+                                    y: parent.height - self.height - 8px;
+                                    width: 74px;
+                                    height: 26px;
+                                    border-radius: 999px;
+                                    background: #0b0b10cc;
+                                    border-width: 1px;
+                                    border-color: root.cover-overwrite ? #8b7cffa8 : #ffffff1f;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 6px;
+                                        Rectangle {
+                                            width: 14px;
+                                            height: 14px;
+                                            border-radius: 4px;
+                                            border-width: 1px;
+                                            border-color: root.cover-overwrite ? #8b7cff : #ffffff40;
+                                            background: root.cover-overwrite ? #8b7cff : transparent;
+                                        }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "覆盖";
+                                            color: root.cover-overwrite ? #e9e3ff : #b8b8c8;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    TouchArea {
+                                        clicked => { root.cover-overwrite = !root.cover-overwrite; }
+                                    }
                                 }
                             }
                         }
 
-                        Text {
+                        EditField {
                             width: 100%;
-                            text: root.d-title == "" ? "未选择曲目" : root.d-title;
-                            color: #f0f0f5;
-                            font-size: 18px;
-                            font-weight: 700;
-                            wrap: word-wrap;
-                            overflow: elide;
+                            strong: true;
+                            label: "标题";
+                            value <=> root.d-title;
+                            edited(t) => { root.d-field-edited(0, t); }
                         }
-                        Text {
+                        EditField {
                             width: 100%;
-                            text: root.d-artist;
-                            color: #9a9ab0;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                            overflow: elide;
+                            label: "艺人";
+                            value <=> root.d-artist;
+                            edited(t) => { root.d-field-edited(1, t); }
                         }
-
-                        FieldRow { label: "专辑"; value: root.d-album; }
+                        EditField {
+                            width: 100%;
+                            label: "专辑";
+                            value <=> root.d-album;
+                            edited(t) => { root.d-field-edited(2, t); }
+                        }
                         HorizontalLayout {
-                            height: 22px;
+                            height: 26px;
                             spacing: 8px;
-                            FieldRow { horizontal-stretch: 1; label: "年份"; value: root.d-year; }
-                            FieldRow { horizontal-stretch: 1; label: "音轨号"; value: root.d-track; }
+                            EditField {
+                                horizontal-stretch: 1;
+                                label: "年份";
+                                value <=> root.d-year;
+                                edited(t) => { root.d-field-edited(3, t); }
+                            }
+                            EditField {
+                                horizontal-stretch: 1;
+                                label: "音轨号";
+                                value <=> root.d-track;
+                                edited(t) => { root.d-field-edited(4, t); }
+                            }
                         }
 
                         Rectangle {
@@ -1713,8 +1644,6 @@ component TagPage inherits Rectangle {
                         open: root.sort-menu-open;
                         toggled => {
                             root.sort-menu-open = !root.sort-menu-open;
-                            root.img-menu-open = false;
-                            root.lyr-menu-open = false;
                         }
                     }
                     SortDirButton {
@@ -1855,9 +1784,8 @@ component TagPage inherits Rectangle {
         }
     }
 
-    // 来源 / 排序下拉：点击空白关闭
-    if root.img-menu-open || root.lyr-menu-open || root.sort-menu-open
-        || root.ctag-menu-open || root.ccover-menu-open || root.clyr-menu-open : Rectangle {
+    // 排序下拉：点击空白关闭
+    if root.sort-menu-open : Rectangle {
         x: 0;
         y: 0;
         width: 100%;
@@ -1866,39 +1794,8 @@ component TagPage inherits Rectangle {
         z: 90;
         TouchArea {
             clicked => {
-                root.img-menu-open = false;
-                root.lyr-menu-open = false;
                 root.sort-menu-open = false;
-                root.ctag-menu-open = false;
-                root.ccover-menu-open = false;
-                root.clyr-menu-open = false;
             }
-        }
-    }
-    SortMenu {
-        x: img-btn.absolute-position.x - root.absolute-position.x;
-        y: img-btn.absolute-position.y - root.absolute-position.y + 34px;
-        z: 91;
-        labels: root.image-labels;
-        index: root.image-index;
-        menu-width: 168px;
-        open: root.img-menu-open;
-        picked(i) => {
-            root.img-menu-open = false;
-            root.image-picked(i);
-        }
-    }
-    SortMenu {
-        x: lyr-btn.absolute-position.x - root.absolute-position.x;
-        y: lyr-btn.absolute-position.y - root.absolute-position.y + 34px;
-        z: 91;
-        labels: root.lyrics-labels;
-        index: root.lyrics-index;
-        menu-width: 168px;
-        open: root.lyr-menu-open;
-        picked(i) => {
-            root.lyr-menu-open = false;
-            root.lyrics-picked(i);
         }
     }
     SortMenu {
@@ -1912,45 +1809,6 @@ component TagPage inherits Rectangle {
         picked(i) => {
             root.sort-menu-open = false;
             root.sort-changed(i);
-        }
-    }
-    SortMenu {
-        x: 76px;
-        y: 132px;
-        z: 92;
-        labels: root.combo-tag-labels;
-        index: root.combo-tag-index;
-        menu-width: 148px;
-        open: root.ctag-menu-open;
-        picked(i) => {
-            root.ctag-menu-open = false;
-            root.combo-tag-picked(i);
-        }
-    }
-    SortMenu {
-        x: 232px;
-        y: 132px;
-        z: 92;
-        labels: root.combo-cover-labels;
-        index: root.combo-cover-index;
-        menu-width: 148px;
-        open: root.ccover-menu-open;
-        picked(i) => {
-            root.ccover-menu-open = false;
-            root.combo-cover-picked(i);
-        }
-    }
-    SortMenu {
-        x: 388px;
-        y: 132px;
-        z: 92;
-        labels: root.combo-lyrics-labels;
-        index: root.combo-lyrics-index;
-        menu-width: 148px;
-        open: root.clyr-menu-open;
-        picked(i) => {
-            root.clyr-menu-open = false;
-            root.combo-lyrics-picked(i);
         }
     }
 
@@ -3965,14 +3823,8 @@ export component AppWindow inherits Window {
     callback batch-close();
 
     // ---------- 标签页（route 9）：只做匹配与写回，不播放 ----------
-    /// 图片源：0 iTunes / 1 CoverArt / 2 混合 / 3 中文实验源 / 4 组合源
-    in-out property <int> tag-image-source: 0;
-    /// 歌词源：0 LRCLIB / 1 混合 / 2 中文实验源 / 3 组合源
-    in-out property <int> tag-lyrics-source: 0;
-    /// 组合源配置：标签项 / 封面 / 歌词 各自取哪个源
-    in-out property <int> tag-combo-tags: 0;
-    in-out property <int> tag-combo-cover: 0;
-    in-out property <int> tag-combo-lyrics: 0;
+    /// 标签匹配源（设置页选）：0 自动 / 1 只用中文源 / 2 只用 LRCLIB
+    in-out property <int> tag-source: 0;
     in-out property <string> tag-page-status: "";
     in-out property <bool> tag-page-busy: false;
     /// 已匹配、尚未写盘的曲目数
@@ -3998,11 +3850,9 @@ export component AppWindow inherits Window {
     in-out property <bool> tag-cand-open: false;
     in-out property <int> tag-cand-sel: -1;
 
-    callback tag-image-source-changed(int);
-    callback tag-lyrics-source-changed(int);
-    callback tag-combo-tag-changed(int);
-    callback tag-combo-cover-changed(int);
-    callback tag-combo-lyrics-changed(int);
+    callback tag-source-changed(int);
+    /// 左栏标签项直接编辑：0 标题 / 1 艺人 / 2 专辑 / 3 年份 / 4 音轨号
+    callback tag-d-field-edited(int, string);
     callback tag-match-requested();
     callback tag-cand-picked(int);
     callback tag-cand-activated(int);
@@ -4337,25 +4187,15 @@ export component AppWindow inherits Window {
             total: root.route == 9 ? root.rows-total : 0;
             scroll-y <=> root.scroll-recents;
             sel-index <=> root.list-sel;
-            image-labels: ["图片源 · iTunes", "图片源 · CoverArt", "图片源 · 混合", "图片源 · 中文实验源", "图片源 · 组合源"];
-            image-index: root.tag-image-source;
-            lyrics-labels: ["歌词源 · LRCLIB", "歌词源 · 混合", "歌词源 · 中文实验源", "歌词源 · 组合源"];
-            lyrics-index: root.tag-lyrics-source;
-            combo-tag-labels: ["标签项 · 中文源", "标签项 · LRCLIB"];
-            combo-tag-index: root.tag-combo-tags;
-            combo-cover-labels: ["封面 · 中文源", "封面 · iTunes", "封面 · CoverArt"];
-            combo-cover-index: root.tag-combo-cover;
-            combo-lyrics-labels: ["歌词 · 中文源", "歌词 · LRCLIB"];
-            combo-lyrics-index: root.tag-combo-lyrics;
             status: root.tag-page-status;
             busy: root.tag-page-busy;
             pending: root.tag-pending;
             batch-running: root.tag-batch-running;
-            d-title: root.tag-d-title;
-            d-artist: root.tag-d-artist;
-            d-album: root.tag-d-album;
-            d-year: root.tag-d-year;
-            d-track: root.tag-d-track;
+            d-title <=> root.tag-d-title;
+            d-artist <=> root.tag-d-artist;
+            d-album <=> root.tag-d-album;
+            d-year <=> root.tag-d-year;
+            d-track <=> root.tag-d-track;
             d-lyrics: root.tag-d-lyrics;
             d-has-lyrics: root.tag-d-has-lyrics;
             d-cover: root.tag-d-cover;
@@ -4372,11 +4212,7 @@ export component AppWindow inherits Window {
             sort-labels: root.sort-labels;
             sort-index: root.sort-index;
             sort-desc: root.sort-desc;
-            image-picked(i) => { root.tag-image-source-changed(i); }
-            lyrics-picked(i) => { root.tag-lyrics-source-changed(i); }
-            combo-tag-picked(i) => { root.tag-combo-tag-changed(i); }
-            combo-cover-picked(i) => { root.tag-combo-cover-changed(i); }
-            combo-lyrics-picked(i) => { root.tag-combo-lyrics-changed(i); }
+            d-field-edited(i, t) => { root.tag-d-field-edited(i, t); }
             match-clicked => { root.tag-match-requested(); }
             save-clicked => { root.tag-save-requested(); }
             lyrics-edit-clicked => { root.tag-lyrics-edit-requested(); }
@@ -5016,7 +4852,7 @@ export component AppWindow inherits Window {
 
                     // ---- 在线源 ----
                     Rectangle {
-                        height: 208px;
+                        height: 238px;
                         border-radius: 12px;
                         background: #12121a;
                         border-width: 1px;
@@ -5034,6 +4870,34 @@ export component AppWindow inherits Window {
                                 Text { text: "在线歌词与封面源"; color: #dcdce8; font-size: 13px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Text { text: "离线内嵌标签始终可用"; color: #5f5f74; font-size: 10px; vertical-alignment: center; }
+                            }
+                            // 标签匹配源：默认「自动」，用户不用配
+                            HorizontalLayout {
+                                height: 26px;
+                                spacing: 8px;
+                                Text { text: "标签匹配源"; color: #9a9aae; font-size: 12px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Capsule {
+                                    label: "自动（推荐）";
+                                    active: root.tag-source == 0;
+                                    clicked => { root.tag-source-changed(0); }
+                                }
+                                Capsule {
+                                    label: "中文源";
+                                    active: root.tag-source == 1;
+                                    clicked => { root.tag-source-changed(1); }
+                                }
+                                Capsule {
+                                    label: "LRCLIB";
+                                    active: root.tag-source == 2;
+                                    clicked => { root.tag-source-changed(2); }
+                                }
+                            }
+                            Text {
+                                text: "自动：先用中文源（网易云 / QQ 音乐），中文源没有候选时再退到 LRCLIB；标签项、封面、歌词都取自同一条候选。";
+                                color: #5f5f74;
+                                font-size: 10px;
+                                wrap: word-wrap;
                             }
                             HorizontalLayout {
                                 height: 26px;
@@ -5071,7 +4935,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 height: 26px;
                                 spacing: 8px;
-                                Text { text: "中文实验源（网易云 / QQ 音乐，默认关）"; color: #7a7a90; font-size: 12px; vertical-alignment: center; }
+                                Text { text: "中文实验源（网易云 / QQ 音乐，默认开）"; color: #7a7a90; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Capsule {
                                     label: root.cfg-exp-source ? "已开启" : "已关闭";
@@ -5080,7 +4944,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             Text {
-                                text: "实验源属于非官方接口：受版权限制的曲目可能取不到，接口也可能随时失效；保持关闭时不会发起任何后台请求。开启后标签页可用「中文实验源」，混合源会合并网易云 / QQ 音乐 / LRCLIB / iTunes / CoverArt 的候选。";
+                                text: "实验源属于非官方接口：受版权限制的曲目可能取不到，接口也可能随时失效；关闭后标签匹配改用 LRCLIB，不会发起中文源请求。";
                                 color: #5f5f74;
                                 font-size: 10px;
                                 wrap: word-wrap;
