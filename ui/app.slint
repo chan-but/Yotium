@@ -56,6 +56,12 @@ export struct LyricItem {
     time: float,
 }
 
+/// 独立歌词编辑页的一行：时间戳前缀（可为空）+ 正文
+export struct LyricLine {
+    ts: string,
+    text: string,
+}
+
 // 播放队列浮层条目
 export struct QueueItem {
     title: string,
@@ -1640,10 +1646,12 @@ component TagPage inherits Rectangle {
 
                         Text {
                             width: 100%;
-                            text: root.d-has-lyrics ? root.d-lyrics : "这首还没有内嵌歌词。可点上面的「编辑」写歌词，或用「单曲匹配」自动匹配。";
+                            height: 18px;
+                            text: root.d-has-lyrics ? root.d-lyrics : "无内嵌歌词 · 点「编辑」写歌词";
                             color: root.d-has-lyrics ? #b8b8c8 : #5a5a70;
                             font-size: 12px;
-                            wrap: word-wrap;
+                            overflow: elide;
+                            wrap: no-wrap;
                         }
 
                         if root.d-note != "" : Text {
@@ -3044,6 +3052,245 @@ component TagEditor inherits Rectangle {
     }
 }
 
+// 独立歌词编辑页：只做歌词编辑，可选「内嵌歌词」或「同目录 .lrc」两种来源
+component LyricsEditor inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> song-title: "";
+    in property <string> file: "";
+    /// 0 内嵌歌词 / 1 同目录 .lrc
+    in property <int> mode: 0;
+    in property <bool> synced: false;
+    in property <string> status: "";
+    in property <bool> busy: false;
+    in-out property <[LyricLine]> lines;
+
+    callback close();
+    callback mode-changed(int);
+    callback text-edited(int, string);
+    callback ts-edited(int, string);
+    callback line-removed(int);
+    callback line-added();
+    callback save();
+
+    visible: open;
+    background: #0b0b11;
+
+    // 顶部：返回 + 曲名/文件 + 来源切换 + 保存
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 64px;
+        background: #0f0f17;
+
+        Rectangle {
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: #ffffff12;
+        }
+
+        HorizontalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            spacing: 12px;
+
+            Capsule {
+                label: "返回";
+                clicked => { root.close(); }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                background: transparent;
+                Text {
+                    x: 0;
+                    y: 9px;
+                    height: 22px;
+                    text: "歌词 · " + root.song-title;
+                    color: #f0f0f6;
+                    font-size: 16px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Text {
+                    x: 0;
+                    y: 33px;
+                    width: parent.width;
+                    height: 16px;
+                    text: root.file;
+                    color: #6a6a80;
+                    font-size: 11px;
+                    overflow: elide;
+                    wrap: no-wrap;
+                    vertical-alignment: center;
+                }
+            }
+            Capsule {
+                label: "内嵌歌词";
+                active: root.mode == 0;
+                clicked => { root.mode-changed(0); }
+            }
+            Capsule {
+                label: "歌词文件 (.lrc)";
+                active: root.mode == 1;
+                clicked => { root.mode-changed(1); }
+            }
+            Capsule {
+                label: root.busy ? "保存中…" : "保存";
+                primary: true;
+                can-click: !root.busy;
+                clicked => { root.save(); }
+            }
+        }
+    }
+
+    // 列头
+    Text {
+        x: 42px;
+        y: 76px;
+        height: 16px;
+        text: root.synced ? "时间轴" : "时间轴（可留空）";
+        color: #5f5f76;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 170px;
+        y: 76px;
+        height: 16px;
+        text: "歌词内容";
+        color: #5f5f76;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+
+    lyr-view := Flickable {
+        x: 24px;
+        y: 98px;
+        width: parent.width - 48px;
+        height: parent.height - 98px - 56px;
+        content-width: self.width;
+        content-height: Math.max(self.height, lyr-col.preferred-height + 16px);
+
+        lyr-col := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: lyr-view.width;
+            padding: 8px;
+            spacing: 6px;
+
+            for line[i] in root.lines : Rectangle {
+                height: 40px;
+                border-radius: 8px;
+                background: #ffffff05;
+
+                HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 10px;
+
+                    Rectangle {
+                        width: 108px;
+                        height: 26px;
+                        border-radius: 6px;
+                        background: #ffffff08;
+                        border-width: 1px;
+                        border-color: #ffffff10;
+
+                        TextInput {
+                            x: 6px;
+                            y: 0;
+                            width: parent.width - 12px;
+                            height: 100%;
+                            text: line.ts;
+                            color: #8f8fa8;
+                            font-size: 11px;
+                            single-line: true;
+                            vertical-alignment: center;
+                            edited => { root.ts-edited(i, self.text); }
+                        }
+                    }
+
+                    TextInput {
+                        horizontal-stretch: 1;
+                        height: 100%;
+                        text: line.text;
+                        color: #e8e8f2;
+                        font-size: 14px;
+                        single-line: true;
+                        vertical-alignment: center;
+                        edited => { root.text-edited(i, self.text); }
+                    }
+
+                    Rectangle {
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: rm.has-hover ? #ff5a5a26 : transparent;
+
+                        IClose {
+                            x: 5px;
+                            y: 5px;
+                            icon-size: 16px;
+                            tint: rm.has-hover ? #ff9a9a : #6a6a80;
+                        }
+                        rm := TouchArea {
+                            clicked => { root.line-removed(i); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 底部：添加一行 + 状态 + 来源说明
+    Rectangle {
+        x: 0;
+        y: parent.height - 56px;
+        width: parent.width;
+        height: 56px;
+        background: #0f0f17;
+
+        Rectangle {
+            y: 0;
+            width: parent.width;
+            height: 1px;
+            background: #ffffff12;
+        }
+
+        HorizontalLayout {
+            width: 100%;
+            height: 100%;
+            padding-left: 24px;
+            padding-right: 24px;
+            spacing: 12px;
+
+            Capsule {
+                label: "+ 添加一行";
+                clicked => { root.line-added(); }
+            }
+            Text {
+                horizontal-stretch: 1;
+                horizontal-alignment: left;
+                text: root.status;
+                color: #9a7ae0;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+                wrap: no-wrap;
+            }
+            Text {
+                text: root.mode == 0 ? "保存写入内嵌标签" : "保存写入同目录 .lrc（不动内嵌）";
+                color: #5f5f76;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
 // 在线歌词候选 + 同步歌词预览
 component LyricsPicker inherits Rectangle {
     in property <bool> open: false;
@@ -3940,6 +4187,24 @@ export component AppWindow inherits Window {
     callback tag-row-picked(int);
     callback tag-batch-match-requested();
     callback tag-batch-cancel-requested();
+
+    // ---------- 独立歌词编辑页：只做歌词编辑 ----------
+    in-out property <bool> lyr-open: false;
+    in-out property <string> lyr-title: "";
+    in-out property <string> lyr-file: "";
+    /// 0 内嵌歌词 / 1 同目录 .lrc
+    in-out property <int> lyr-mode: 0;
+    in-out property <bool> lyr-synced: false;
+    in-out property <string> lyr-status: "";
+    in-out property <bool> lyr-busy: false;
+    in-out property <[LyricLine]> lyr-lines;
+    callback lyr-close();
+    callback lyr-mode-changed(int);
+    callback lyr-line-text-edited(int, string);
+    callback lyr-line-ts-edited(int, string);
+    callback lyr-line-removed(int);
+    callback lyr-line-added();
+    callback lyr-save();
 
     // ---------- 顶栏：品牌 + 胶囊导航 ----------
     // 迷你模式下整块从布局中移除（visible 仍会占最小尺寸，导致窗口压不到 380×140）
@@ -6167,6 +6432,25 @@ export component AppWindow inherits Window {
         start => { root.batch-start(); }
         cancel => { root.batch-cancel(); }
         close => { root.batch-close(); }
+    }
+
+    // 独立歌词编辑页：盖住全部内容，只做歌词编辑
+    LyricsEditor {
+        open: root.lyr-open;
+        song-title: root.lyr-title;
+        file: root.lyr-file;
+        mode: root.lyr-mode;
+        synced: root.lyr-synced;
+        status: root.lyr-status;
+        busy: root.lyr-busy;
+        lines: root.lyr-lines;
+        close => { root.lyr-close(); }
+        mode-changed(m) => { root.lyr-mode-changed(m); }
+        text-edited(i, t) => { root.lyr-line-text-edited(i, t); }
+        ts-edited(i, t) => { root.lyr-line-ts-edited(i, t); }
+        line-removed(i) => { root.lyr-line-removed(i); }
+        line-added => { root.lyr-line-added(); }
+        save => { root.lyr-save(); }
     }
 
     // 沉浸模式下 Esc 退出（播放页先回来源页）

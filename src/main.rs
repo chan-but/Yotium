@@ -839,6 +839,11 @@ struct AppState {
     /// 单曲匹配候选列表（弹层里展示、确认时取用）
     tag_cands: Vec<TagCand>,
     tag_cand_id: Option<i64>,
+    /// 独立歌词编辑页：曲目 id、模式（0 内嵌 / 1 同目录 .lrc）、逐行 (时间戳, 文本)
+    lyr_edit_id: Option<i64>,
+    lyr_edit_mode: i32,
+    lyr_edit_synced: bool,
+    lyr_edit_lines: Vec<(String, String)>,
     // ---- 收听时长统计 ----
     /// 当前这次播放的历史行 id（None 表示没在记录）
     play_log_id: Option<i64>,
@@ -892,6 +897,8 @@ enum MetaEvent {
     TagCands(Box<Result<(i64, Vec<TagCand>), String>>),
     /// 用户确认某条候选后的待保存内容：(曲目 id, 待保存内容, 状态文案)
     TagApplied(Box<(i64, PendingTag, String)>),
+    /// 歌词编辑页：读取完成（内嵌或 .lrc）
+    LyricsEdit(Box<Result<LyricsEditData, String>>),
     /// 标签页批量匹配：逐首结果（只进内存，等「保存」再写盘）
     TagBatchItem(Box<(i64, PendingTag)>),
     /// 标签页批量匹配进度
@@ -1348,6 +1355,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tag_detail_id: None,
         tag_cands: Vec::new(),
         tag_cand_id: None,
+        lyr_edit_id: None,
+        lyr_edit_mode: 0,
+        lyr_edit_synced: false,
+        lyr_edit_lines: Vec::new(),
         play_log_id: None,
         play_accum_ms: 0,
         play_flushed_ms: 0,
@@ -1883,7 +1894,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_tag_save_requested(move || {
             start_tag_save(&app2, &st);
         });
-        // 标签页内：单曲编辑入口（用列表里选中的那首，不是正在播放的）
+        // 标签页内：歌词「编辑」进入独立的歌词编辑页（只做歌词，不碰其他标签）
         let app2 = app.clone_strong();
         let st = state.clone();
         app.on_tag_lyrics_edit_requested(move || {
@@ -1894,9 +1905,67 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
             };
-            // 歌词编辑页：打开单曲编辑器并切到「内嵌歌词」页签
-            open_tag_editor(&app2, &st, id);
-            app2.set_tag_tab(0);
+            open_lyrics_editor(&app2, &st, id);
+        });
+        // ---- 独立歌词编辑页 ----
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_lyr_close(move || {
+            app2.set_lyr_open(false);
+            st.borrow_mut().lyr_edit_id = None;
+            dlog("LYR_EDIT_CLOSE");
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_lyr_mode_changed(move |mode| {
+            reload_lyrics_source(&app2, &st, mode);
+        });
+        let st = state.clone();
+        app.on_lyr_line_text_edited(move |i, text| {
+            let mut s = st.borrow_mut();
+            if let Some(row) = s.lyr_edit_lines.get_mut(i.max(0) as usize) {
+                row.1 = text.to_string();
+            }
+        });
+        let st = state.clone();
+        app.on_lyr_line_ts_edited(move |i, text| {
+            let mut s = st.borrow_mut();
+            if let Some(row) = s.lyr_edit_lines.get_mut(i.max(0) as usize) {
+                row.0 = text.to_string();
+            }
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_lyr_line_removed(move |i| {
+            let lines = {
+                let mut s = st.borrow_mut();
+                let idx = i.max(0) as usize;
+                if idx < s.lyr_edit_lines.len() {
+                    s.lyr_edit_lines.remove(idx);
+                }
+                s.lyr_edit_lines.clone()
+            };
+            push_lyr_lines(&app2, &lines);
+            app2.set_lyr_status(format!("已删除一行 · 现在 {} 行", lines.len()).into());
+            dlog(&format!("LYR_EDIT_DEL i={i} n={}", lines.len()));
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_lyr_line_added(move || {
+            let lines = {
+                let mut s = st.borrow_mut();
+                let ts = if s.lyr_edit_synced { "[00:00.00]" } else { "" };
+                s.lyr_edit_lines.push((ts.to_string(), String::new()));
+                s.lyr_edit_lines.clone()
+            };
+            push_lyr_lines(&app2, &lines);
+            app2.set_lyr_status(format!("已添加一行 · 现在 {} 行", lines.len()).into());
+            dlog(&format!("LYR_EDIT_ADD n={}", lines.len()));
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_lyr_save(move || {
+            save_lyrics_page(&app2, &st);
         });
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -5326,7 +5395,7 @@ fn load_tag_detail(app: &AppWindow, state: &Rc<RefCell<AppState>>, id: i64) {
     let pend_lyrics = p.and_then(|p| p.lyrics.clone());
     match &pend_lyrics {
         Some(text) => {
-            app.set_tag_d_lyrics(strip_lrc(text).into());
+            app.set_tag_d_lyrics(first_lyric_line(text).into());
             app.set_tag_d_has_lyrics(!text.trim().is_empty());
         }
         None => {
@@ -5349,8 +5418,14 @@ fn load_tag_detail(app: &AppWindow, state: &Rc<RefCell<AppState>>, id: i64) {
     let tx = state.borrow().meta_tx.clone();
     let path = t.path.clone();
     std::thread::spawn(move || {
+        // 内嵌没有歌词时退回同目录 .lrc，左栏才能显示「歌词文件」模式写下的第一行
         let ev = metadata::read_meta(std::path::Path::new(&path))
-            .map(|m| (id, m))
+            .map(|mut m| {
+                if m.lyrics.as_deref().map_or(true, |s| s.trim().is_empty()) {
+                    m.lyrics = metadata::read_sidecar_lyrics(std::path::Path::new(&path));
+                }
+                (id, m)
+            })
             .map_err(|e| format!("读取文件失败：{e}"));
         let _ = tx.send(MetaEvent::TagDetail(Box::new(ev)));
     });
@@ -5546,6 +5621,206 @@ fn save_editor_fields(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         WriteOp::Fields { title, artist, album, year, track_no },
         "标签已写回",
     );
+}
+
+/// 歌词编辑页读取结果
+struct LyricsEditData {
+    id: i64,
+    /// 0 内嵌歌词 / 1 同目录 .lrc
+    mode: i32,
+    synced: bool,
+    title: String,
+    path: String,
+    text: String,
+}
+
+/// 把歌词拆成「时间戳前缀 + 正文」逐行结构，供歌词编辑页逐行编辑。
+fn split_lyric_lines(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(|line| {
+            let s = line.trim_end();
+            let mut ts = String::new();
+            let mut rest = s;
+            while rest.starts_with('[') {
+                match rest.find(']') {
+                    Some(i) => {
+                        let inner = &rest[1..i];
+                        let is_stamp = !inner.is_empty()
+                            && inner
+                                .chars()
+                                .all(|c| c.is_ascii_digit() || c == ':' || c == '.' || c == '-');
+                        if !is_stamp {
+                            break;
+                        }
+                        ts.push_str(&rest[..=i]);
+                        rest = &rest[i + 1..];
+                    }
+                    None => break,
+                }
+            }
+            (ts, rest.to_string())
+        })
+        .collect()
+}
+
+fn join_lyric_lines(lines: &[(String, String)]) -> String {
+    lines
+        .iter()
+        .map(|(ts, t)| {
+            let ts = ts.trim();
+            if ts.is_empty() {
+                t.clone()
+            } else if ts.starts_with('[') {
+                format!("{ts}{t}")
+            } else {
+                // 用户只敲了 00:12.34 这样的时间时补上括号，写回去仍是合法 LRC
+                format!("[{ts}]{t}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn push_lyr_lines(app: &AppWindow, lines: &[(String, String)]) {
+    let items: Vec<LyricLine> = lines
+        .iter()
+        .map(|(ts, t)| LyricLine { ts: ts.clone().into(), text: t.clone().into() })
+        .collect();
+    app.set_lyr_lines(ModelRc::from(Rc::new(VecModel::from(items))));
+}
+
+/// 后台读取指定来源的歌词，读完发 LyricsEdit。
+fn spawn_lyrics_load(
+    state: &Rc<RefCell<AppState>>,
+    id: i64,
+    mode: i32,
+    title: String,
+    path_s: String,
+    path: PathBuf,
+) {
+    let tx = state.borrow().meta_tx.clone();
+    std::thread::spawn(move || {
+        let text = if mode == 1 {
+            metadata::read_sidecar_lyrics(&path)
+        } else {
+            metadata::read_meta(&path).ok().and_then(|m| m.lyrics)
+        }
+        .unwrap_or_default();
+        let synced = text.lines().any(|l| l.trim_start().starts_with('['));
+        let _ = tx.send(MetaEvent::LyricsEdit(Box::new(Ok(LyricsEditData {
+            id,
+            mode,
+            synced,
+            title,
+            path: path_s,
+            text,
+        }))));
+    });
+}
+
+/// 打开独立歌词编辑页（只做歌词编辑）。有同名 .lrc 时默认用「歌词文件」模式。
+fn open_lyrics_editor(app: &AppWindow, state: &Rc<RefCell<AppState>>, id: i64) {
+    let Some(t) = ({ state.borrow().db.track(id) }) else {
+        app.set_tag_page_status("曲目已不在曲库".into());
+        return;
+    };
+    let mode = if metadata::read_sidecar_lyrics(std::path::Path::new(&t.path)).is_some() {
+        1
+    } else {
+        0
+    };
+    {
+        let mut s = state.borrow_mut();
+        s.lyr_edit_id = Some(id);
+        s.lyr_edit_mode = mode;
+        s.lyr_edit_synced = false;
+        s.lyr_edit_lines = Vec::new();
+    }
+    app.set_lyr_open(true);
+    app.set_lyr_busy(true);
+    app.set_lyr_mode(mode);
+    app.set_lyr_title(t.title.clone().into());
+    app.set_lyr_file(t.path.clone().into());
+    app.set_lyr_status("正在读取歌词…".into());
+    push_lyr_lines(app, &[]);
+    spawn_lyrics_load(
+        state,
+        id,
+        mode,
+        t.title.clone(),
+        t.path.clone(),
+        PathBuf::from(&t.path),
+    );
+    dlog(&format!("LYR_EDIT_OPEN id={id} mode={mode}"));
+}
+
+/// 切换「内嵌歌词 / 歌词文件」：从该来源重新读取（未保存的修改会被丢弃）。
+fn reload_lyrics_source(app: &AppWindow, state: &Rc<RefCell<AppState>>, mode: i32) {
+    let (id, title, path_s) = {
+        let s = state.borrow();
+        let Some(id) = s.lyr_edit_id else { return };
+        let Some(t) = s.db.track(id) else { return };
+        (id, t.title.clone(), t.path.clone())
+    };
+    state.borrow_mut().lyr_edit_mode = mode;
+    app.set_lyr_mode(mode);
+    app.set_lyr_busy(true);
+    app.set_lyr_status(
+        if mode == 0 { "正在读取内嵌歌词…" } else { "正在读取同目录 .lrc…" }.into(),
+    );
+    spawn_lyrics_load(state, id, mode, title, path_s.clone(), PathBuf::from(path_s));
+    dlog(&format!("LYR_EDIT_MODE id={id} mode={mode}"));
+}
+
+/// 保存歌词：内嵌模式写回标签，歌词文件模式写同目录 .lrc（不动内嵌）。
+fn save_lyrics_page(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    let (id, mode, synced, text) = {
+        let s = state.borrow();
+        let Some(id) = s.lyr_edit_id else { return };
+        (id, s.lyr_edit_mode, s.lyr_edit_synced, join_lyric_lines(&s.lyr_edit_lines))
+    };
+    let Some((path, backup, covers_dir, tx)) = write_ctx(state, id) else {
+        return;
+    };
+    app.set_lyr_busy(true);
+    app.set_lyr_status("正在保存…".into());
+    dlog(&format!("LYR_EDIT_SAVE id={id} mode={mode} bytes={}", text.len()));
+    std::thread::spawn(move || {
+        let res = if mode == 0 {
+            tagwrite::write_lyrics(&path, backup, Some(&text), synced)
+        } else {
+            tagwrite::write_lrc_sidecar(&path, &text).map(|_| ())
+        };
+        let note = match &res {
+            Ok(()) => {
+                if mode == 0 {
+                    "歌词已写回内嵌标签".to_string()
+                } else {
+                    "歌词已保存到同目录 .lrc".to_string()
+                }
+            }
+            // 把真实原因带给用户（目录只读、文件被占用等）
+            Err(e) => format!("保存歌词失败：{e}"),
+        };
+        let mut w = finish_written(id, &path, res, &note, &covers_dir);
+        if w.result.is_ok() {
+            // 歌词文件模式下数据库也要记这份歌词，播放页才不会退回旧的内嵌内容
+            if let Some(m) = &mut w.meta {
+                m.lyrics = Some(text.clone());
+            }
+        }
+        let _ = tx.send(MetaEvent::Written(Box::new(w)));
+    });
+}
+
+/// 标签页只展示歌词的第一行（完整歌词在独立的歌词编辑页里看）。
+fn first_lyric_line(text: &str) -> String {
+    strip_lrc(text)
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// 去掉 LRC 时间戳，用于纯文本预览。
@@ -6037,8 +6312,8 @@ fn best_lyrics(
 
 /// 综合匹配的最低接受分（批量自动选最优用）：低于它说明艺人/时长/版本对不上。
 const MIN_MATCH_SCORE: f32 = 0.6;
-/// 候选列表的最低展示分：低于它连人都对不上，不放进列表。
-const CAND_MIN_SCORE: f32 = 0.45;
+/// 候选列表的最低展示分：70 分以上的候选都列出来（批量自动选最优仍用 MIN_MATCH_SCORE）。
+const CAND_MIN_SCORE: f32 = 0.7;
 /// 候选列表最多展示的条数
 const CAND_MAX: usize = 8;
 
@@ -6707,7 +6982,7 @@ fn handle_meta(app: &AppWindow, state: &Rc<RefCell<AppState>>, ev: MetaEvent) {
                 let has = m.lyrics.as_deref().is_some_and(|s| !s.trim().is_empty());
                 if !pend_lyrics {
                     app.set_tag_d_lyrics(if has {
-                        strip_lrc(m.lyrics.as_deref().unwrap_or("")).into()
+                        first_lyric_line(m.lyrics.as_deref().unwrap_or("")).into()
                     } else {
                         "".into()
                     });
@@ -6822,6 +7097,10 @@ fn handle_meta(app: &AppWindow, state: &Rc<RefCell<AppState>>, ev: MetaEvent) {
         MetaEvent::Written(w) => {
             let w = *w;
             app.set_tag_busy(false);
+            // 歌词编辑页本轮保存的收尾（成功即关页，失败留在页面上改）
+            let lyr_target = state.borrow().lyr_edit_id == Some(w.id);
+            let lyr_ok = w.result.is_ok();
+            let lyr_note = w.note.clone();
             match w.result {
                 Ok(()) => {
                     if let Some(m) = &w.meta {
@@ -6926,6 +7205,25 @@ fn handle_meta(app: &AppWindow, state: &Rc<RefCell<AppState>>, ev: MetaEvent) {
                     dlog(&format!("TAG_SAVE_FAIL id={} err={e}", w.id));
                 }
             }
+            if lyr_target {
+                app.set_lyr_busy(false);
+                app.set_lyr_status(lyr_note.into());
+                if lyr_ok {
+                    app.set_lyr_open(false);
+                    state.borrow_mut().lyr_edit_id = None;
+                    // 标签页左栏的歌词首行跟着更新（数据库已在上面写过）
+                    if state.borrow().tag_detail_id == Some(w.id) {
+                        let lyr = state
+                            .borrow()
+                            .db
+                            .track(w.id)
+                            .and_then(|t| t.lyrics)
+                            .unwrap_or_default();
+                        app.set_tag_d_lyrics(first_lyric_line(&lyr).into());
+                        app.set_tag_d_has_lyrics(!lyr.trim().is_empty());
+                    }
+                }
+            }
         }
         MetaEvent::Batch { done, total, write, skip, cand, finished } => {
             let p = if total == 0 { 1.0 } else { done as f32 / total as f32 };
@@ -7008,6 +7306,50 @@ fn handle_meta(app: &AppWindow, state: &Rc<RefCell<AppState>>, ev: MetaEvent) {
                 Err(e) => {
                     app.set_tag_page_status(e.clone().into());
                     dlog(&format!("TAG_MATCH_FAIL err={e}"));
+                }
+            }
+        }
+        MetaEvent::LyricsEdit(payload) => {
+            app.set_lyr_busy(false);
+            match *payload {
+                Ok(d) => {
+                    let lines = split_lyric_lines(&d.text);
+                    {
+                        let mut s = state.borrow_mut();
+                        s.lyr_edit_id = Some(d.id);
+                        s.lyr_edit_mode = d.mode;
+                        s.lyr_edit_synced = d.synced;
+                        s.lyr_edit_lines = lines.clone();
+                    }
+                    app.set_lyr_title(d.title.clone().into());
+                    app.set_lyr_file(d.path.clone().into());
+                    app.set_lyr_mode(d.mode);
+                    app.set_lyr_synced(d.synced);
+                    push_lyr_lines(app, &lines);
+                    let src = if d.mode == 0 { "内嵌歌词" } else { "同目录 .lrc" };
+                    app.set_lyr_status(
+                        if lines.is_empty() {
+                            format!("{src}：还没有内容，直接输入即可")
+                        } else {
+                            format!(
+                                "{src}：{} 行{}",
+                                lines.len(),
+                                if d.synced { " · 含时间轴" } else { "" }
+                            )
+                        }
+                        .into(),
+                    );
+                    dlog(&format!(
+                        "LYR_EDIT_LOAD id={} mode={} synced={} lines={}",
+                        d.id,
+                        d.mode,
+                        d.synced,
+                        lines.len()
+                    ));
+                }
+                Err(e) => {
+                    app.set_lyr_status(format!("读取歌词失败：{e}").into());
+                    dlog(&format!("LYR_EDIT_LOAD_FAIL err={e}"));
                 }
             }
         }
