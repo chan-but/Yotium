@@ -3135,7 +3135,7 @@ export component AppWindow inherits Window {
         x: 0;
         y: 56px;
         width: 200px;
-        height: parent.height - 56px - 88px;
+        height: parent.height - 56px - 102px;
         background: root.cfg-theme == 1 ? #030304 : #0d0d14;
 
         Rectangle {
@@ -3211,7 +3211,7 @@ export component AppWindow inherits Window {
         width: root.focus-mode ? parent.width : parent.width - 200px;
         height: root.immersive
             ? parent.height
-            : (root.focus-mode ? parent.height - 88px : parent.height - 56px - 88px);
+            : (root.focus-mode ? parent.height - 102px : parent.height - 56px - 102px);
         background: root.cfg-theme == 1 ? #000000 : #0b0b10;
         clip: true;
 
@@ -4467,14 +4467,15 @@ export component AppWindow inherits Window {
     // ---------- 底部播放条（缩略图 / 控制组 / 功能按钮收进同一条胶囊） ----------
     if !root.mini && !root.immersive : Rectangle {
         x: 0;
-        y: parent.height - 88px;
+        // 底栏三处间距统一为 14px：进度条→胶囊顶、播放按钮→胶囊底、胶囊底→窗口底
+        y: parent.height - 102px;
         width: parent.width;
-        height: 88px;
+        height: 102px;
         background: root.cfg-theme == 1 ? #050506 : #0f0f17;
 
         Rectangle {
             x: 48px;
-            y: 7px;
+            y: 14px;
             width: parent.width - 96px;
             height: 74px;
             border-radius: 999px;
@@ -4494,8 +4495,8 @@ export component AppWindow inherits Window {
             // ---- 进度区：两端时间 + 左→右渐变轨道 ----
             Text {
                 x: track-x - 52px;
-                // 与轨道（y=15..19，中线 17）垂直居中对齐
-                y: 10px;
+                // 与轨道（y=14..18，中线 16）垂直居中对齐
+                y: 9px;
                 width: 44px;
                 height: 14px;
                 text: root.position-text;
@@ -4506,7 +4507,7 @@ export component AppWindow inherits Window {
             }
             Text {
                 x: track-x + track-w + 8px;
-                y: 10px;
+                y: 9px;
                 width: 44px;
                 height: 14px;
                 text: root.duration-text;
@@ -4518,7 +4519,7 @@ export component AppWindow inherits Window {
             // 未播放段：暗渐变
             Rectangle {
                 x: track-x;
-                y: 15px;
+                y: 14px;
                 width: track-w;
                 height: 4px;
                 border-radius: 2px;
@@ -4527,7 +4528,7 @@ export component AppWindow inherits Window {
             // 已播放段：从左到右的亮渐变
             Rectangle {
                 x: track-x;
-                y: 15px;
+                y: 14px;
                 height: 4px;
                 width: track-w * bar-ratio;
                 border-radius: 2px;
@@ -4536,7 +4537,7 @@ export component AppWindow inherits Window {
             // 进度头
             Rectangle {
                 x: track-x + track-w * bar-ratio - 5px;
-                y: 12px;
+                y: 11px;
                 width: 10px;
                 height: 10px;
                 border-radius: 5px;
@@ -4546,7 +4547,7 @@ export component AppWindow inherits Window {
             // 悬停：竖线 + 精确时间提示（去掉空心圆点，只留提示与可点击 seek）
             Rectangle {
                 x: track-x + bar_hover.preview-x - 0.5px;
-                y: 10px;
+                y: 9px;
                 width: 1px;
                 height: 14px;
                 background: #ffffff47;
@@ -4577,7 +4578,7 @@ export component AppWindow inherits Window {
             }
             bar_hover := TouchArea {
                 x: track-x;
-                y: 5px;
+                y: 4px;
                 width: track-w;
                 height: 24px;
                 property <bool> dragging: false;
@@ -4666,7 +4667,7 @@ export component AppWindow inherits Window {
             // 播放模式合并成一个按钮：单曲循环 → 列表循环 → 随机，点一次换下一个
             CtrlBtn {
                 x: (inner-w - 212px) / 2;
-                y: 34px;
+                y: 22px;
                 kind: root.shuffle-on ? 3 : 2;
                 btn-size: 30px;
                 on: root.shuffle-on || root.repeat-mode != 0;
@@ -4675,7 +4676,7 @@ export component AppWindow inherits Window {
             // 单曲循环角标：不参与横向排布
             Text {
                 x: (inner-w - 212px) / 2 + 18px;
-                y: 47px;
+                y: 35px;
                 width: 10px;
                 height: 12px;
                 text: !root.shuffle-on && root.repeat-mode == 2 ? "1" : "";
@@ -4687,14 +4688,14 @@ export component AppWindow inherits Window {
             }
             CtrlBtn {
                 x: (inner-w - 212px) / 2 + 40px;
-                y: 32px;
+                y: 20px;
                 kind: 0;
                 btn-size: 34px;
                 clicked => { root.prev-requested(); }
             }
             Rectangle {
                 x: (inner-w - 212px) / 2 + 84px;
-                y: 27px;
+                y: 14px;
                 width: 46px;
                 height: 46px;
                 border-radius: 23px;
@@ -4717,7 +4718,7 @@ export component AppWindow inherits Window {
             }
             CtrlBtn {
                 x: (inner-w - 212px) / 2 + 142px;
-                y: 32px;
+                y: 20px;
                 kind: 1;
                 btn-size: 34px;
                 clicked => { root.next-requested(); }
@@ -4725,7 +4726,7 @@ export component AppWindow inherits Window {
             // 播放列表：展开当前队列
             CtrlBtn {
                 x: (inner-w - 212px) / 2 + 184px;
-                y: 34px;
+                y: 22px;
                 kind: 8;
                 btn-size: 30px;
                 on: root.queue-open;
@@ -4735,7 +4736,7 @@ export component AppWindow inherits Window {
             // ---- 右：播放动作 ｜ 音量（与中心控制组同一水平中线 y=50） ----
             HorizontalLayout {
                 x: 0;
-                y: 35px;
+                y: 22px;
                 width: 100%;
                 height: 30px;
                 alignment: end;
@@ -4850,7 +4851,7 @@ export component AppWindow inherits Window {
         x: 0;
         y: 0;
         width: parent.width;
-        height: parent.height - 88px;
+        height: parent.height - 102px;
         background: #08080b66;
 
         TouchArea { clicked => { root.queue-open = false; } }
@@ -4859,7 +4860,8 @@ export component AppWindow inherits Window {
             x: parent.width - 336px;
             y: 64px;
             width: 324px;
-            height: parent.height - 164px;
+            // 浮层已止于底栏顶（-102）；高度用 150 保持面板底边的绝对位置与旧版一致
+            height: parent.height - 150px;
             border-radius: 16px;
             background: #14141b;
             border-width: 1px;
