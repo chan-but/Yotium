@@ -514,6 +514,26 @@ impl Db {
             .unwrap_or_default()
     }
 
+    /// 排除名单（路径按排除时间倒序），设置页展示用
+    pub fn excluded_list(&self) -> Vec<String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = match conn
+            .prepare_cached("SELECT path FROM excluded_paths ORDER BY excluded_at DESC, path")
+        {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .map(|it| it.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    /// 撤销排除：从名单里删掉该路径，之后扫描会重新入库（磁盘文件不动）
+    pub fn unexclude_path(&self, path: &str) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute("DELETE FROM excluded_paths WHERE path = ?1", params![path]);
+    }
+
     /// 从曲库移除一条记录（只删数据库行，不动磁盘文件），并清掉关联的歌单/收藏/历史。
     pub fn delete_track(&self, id: i64) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();

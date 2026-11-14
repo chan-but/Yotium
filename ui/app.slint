@@ -18,6 +18,12 @@ export struct RowItem {
     mtime-text: string,
 }
 
+/// 设置页「排除名单」一行：文件名 + 完整路径
+export struct ExclItem {
+    name: string,
+    path: string,
+}
+
 export struct LrcPickItem {
     title: string,
     artist: string,
@@ -3260,11 +3266,14 @@ export component AppWindow inherits Window {
     /// 计入「听完」的收听进度百分比：80 / 85 / 90 / 95 / 100
     in-out property <int> cfg-stat-pct: 90;
     in-out property <[string]> lib-roots;
+    /// 已从曲库移除、扫描时被跳过的曲目（撤销后重扫会重新入库）
+    in-out property <[ExclItem]> excl-items;
     in-out property <string> about-text: "";
     in-out property <string> hotkey-text: "Ctrl+Alt+Space 播放/暂停 · Ctrl+Alt+←/→ 上/下一首 · Ctrl+Alt+Y 显示窗口";
     callback settings-add-root();
     callback settings-remove-root(int);
     callback settings-rescan();
+    callback settings-revoke-excl(int);
     callback settings-toggle(string);
     callback settings-theme(int);
     callback settings-opacity(float);
@@ -4321,6 +4330,75 @@ export component AppWindow inherits Window {
                                         horizontal-stretch: 1;
                                     }
                                     Capsule { label: "移除"; clicked => { root.settings-remove-root(i); } }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- 排除名单 ----
+                    Rectangle {
+                        height: excl_col.preferred-height + 36px;
+                        border-radius: 12px;
+                        background: #12121a;
+                        border-width: 1px;
+                        border-color: #ffffff12;
+
+                        excl_col := VerticalLayout {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                height: 26px;
+                                spacing: 10px;
+                                Text {
+                                    text: "排除名单";
+                                    color: #dcdce8;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: root.excl-items.length == 0 ? "没有排除项" : root.excl-items.length + " 首";
+                                    color: #6a6a80;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Text {
+                                    text: "从曲库移除过的曲目，扫描时会被跳过";
+                                    color: #5a5a70;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            for e[i] in root.excl-items : Rectangle {
+                                height: 30px;
+                                border-radius: 6px;
+                                background: #0e0e14;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 6px;
+                                    spacing: 8px;
+                                    Text {
+                                        text: e.name;
+                                        color: #dcdce8;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        width: 240px;
+                                    }
+                                    Text {
+                                        text: e.path;
+                                        color: #6a6a80;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Capsule { label: "撤销"; clicked => { root.settings-revoke-excl(i); } }
                                 }
                             }
                         }

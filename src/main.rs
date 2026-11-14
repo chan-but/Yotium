@@ -1375,6 +1375,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into(),
     );
     sync_roots(&app, &state);
+    sync_excl(&app, &state);
     dlog(&format!(
         "SETTINGS close_tray={cfg_close_tray} opacity={cfg_opacity:.2} theme={cfg_theme}"
     ));
@@ -2711,6 +2712,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             dlog("ROOT_RESCAN");
             start_scan(&app2, &st);
         });
+        // 排除名单「撤销」：删掉这条排除记录，重扫时该曲目会重新入库
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_settings_revoke_excl(move |i| {
+            let Some(item) = app2.get_excl_items().row_data(i as usize) else {
+                return;
+            };
+            let path = item.path.to_string();
+            st.borrow().db.unexclude_path(&path);
+            sync_excl(&app2, &st);
+            flash_status(&app2, "已撤销排除，重新扫描后回到曲库");
+            dlog(&format!("EXCLUDE_REVOKE path={path}"));
+        });
         let app2 = app.clone_strong();
         let st = state.clone();
         app.on_settings_toggle(move |key| {
@@ -3516,6 +3530,22 @@ fn sync_roots(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let roots = state.borrow().db.roots();
     let model: Vec<slint::SharedString> = roots.into_iter().map(|r| r.into()).collect();
     app.set_lib_roots(slint::ModelRc::new(slint::VecModel::from(model)));
+}
+
+/// 把数据库里的排除名单同步到设置页（文件名 + 完整路径）
+fn sync_excl(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    let paths = state.borrow().db.excluded_list();
+    let model: Vec<ExclItem> = paths
+        .into_iter()
+        .map(|p| {
+            let name = std::path::Path::new(&p)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| p.clone());
+            ExclItem { name: name.into(), path: p.into() }
+        })
+        .collect();
+    app.set_excl_items(slint::ModelRc::new(slint::VecModel::from(model)));
 }
 
 fn do_toggle_play(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -4785,6 +4815,7 @@ fn remove_track_from_context(app: &AppWindow, state: &Rc<RefCell<AppState>>, id:
         state.borrow().db.exclude_path(path);
         dlog(&format!("EXCLUDE path={path}"));
     }
+    sync_excl(app, state);
     {
         let mut s = state.borrow_mut();
         s.fav.remove(&id);
