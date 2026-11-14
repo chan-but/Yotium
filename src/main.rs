@@ -20,7 +20,7 @@ use slint::{Model, ModelRc, Rgba8Pixel, RenderingState, SharedPixelBuffer, Timer
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,8 @@ slint::include_modules!();
 
 static START: OnceLock<Instant> = OnceLock::new();
 static LOG_FILE: OnceLock<Mutex<std::fs::File>> = OnceLock::new();
+/// 底部轻提示的序号：新提示覆盖旧提示时，旧定时器不再把它关掉
+static TOAST_GEN: AtomicU64 = AtomicU64::new(0);
 
 pub fn now_ms() -> f64 {
     START.get().map(|t| t.elapsed().as_secs_f64() * 1000.0).unwrap_or(0.0)
@@ -830,6 +832,8 @@ struct AppState {
     batch_cancel: Option<Arc<AtomicBool>>,
     /// 标签页：已匹配、尚未写盘的结果（按曲目 id）
     tag_pending: std::collections::HashMap<i64, PendingTag>,
+    /// 标签页批量匹配的取消标记
+    tag_batch_cancel: Option<Arc<AtomicBool>>,
     // ---- 收听时长统计 ----
     /// 当前这次播放的历史行 id（None 表示没在记录）
     play_log_id: Option<i64>,
@@ -881,6 +885,10 @@ enum MetaEvent {
     Batch { done: usize, total: usize, write: usize, skip: usize, cand: usize, finished: bool },
     /// 标签页单行匹配结果：(曲目 id, 待保存内容, 状态文案)
     TagMatch(Box<Result<(i64, PendingTag, String), String>>),
+    /// 标签页批量匹配：逐首结果（只进内存，等「保存」再写盘）
+    TagBatchItem(Box<(i64, PendingTag)>),
+    /// 标签页批量匹配进度
+    TagBatch { done: usize, total: usize, ok: usize, fail: usize, finished: bool, stopped: bool },
     /// 标签页保存进度
     TagSave { done: usize, total: usize, ok: usize, fail: usize, note: String, finished: bool },
 }
@@ -1327,6 +1335,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         selected: std::collections::HashSet::new(),
         batch_cancel: None,
         tag_pending: std::collections::HashMap::new(),
+        tag_batch_cancel: None,
         play_log_id: None,
         play_accum_ms: 0,
         play_flushed_ms: 0,
@@ -1561,7 +1570,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_toggle_current_fav(move || {
             let id = st.borrow().current_id;
             let Some(id) = id else {
-                app2.set_status_text("还没有在播的曲目".into());
+                flash_status(&app2, "还没有在播的曲目");
                 return;
             };
             let on = st.borrow().db.toggle_favorite(id);
@@ -1577,7 +1586,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 refresh_fav_flags(&mut s.detail, &s.fav);
             }
             app2.set_is_fav(on);
-            app2.set_status_text(if on { "已收藏" } else { "已取消收藏" }.into());
+            flash_status(&app2, if on { "已收藏" } else { "已取消收藏" });
             if app2.get_route() == 4 {
                 enter_route(&app2, &st, 4);
             }
@@ -1589,7 +1598,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let id = st.borrow().current_id;
             match id {
                 Some(id) => open_picker(&app2, &st, id),
-                None => app2.set_status_text("还没有在播的曲目".into()),
+                None => flash_status(&app2, "还没有在播的曲目"),
             }
         });
         let app2 = app.clone_strong();
@@ -1690,7 +1699,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 s.db.playlists().into_iter().find(|p| p.id == pid).map(|p| p.name).unwrap_or_default()
             };
             st.borrow().db.add_to_playlist(pid, track);
-            app2.set_status_text(format!("已加入歌单「{name}」").into());
+            flash_status(&app2, &format!("已加入歌单「{name}」"));
             dlog(&format!("PLAYLIST_ADD id={track} playlist={pid}"));
             close_modal(&app2, &st);
             if app2.get_route() == 3 {
@@ -1711,7 +1720,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(pid) = pid {
                         let name = text.trim().to_string();
                         if name.is_empty() {
-                            app2.set_status_text("歌单名不能为空".into());
+                            flash_status(&app2, "歌单名不能为空");
                             return;
                         }
                         st.borrow().db.rename_playlist(pid, &name);
@@ -1742,7 +1751,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(track) = track {
                         st.borrow().db.add_to_playlist(pid, track);
                     }
-                    app2.set_status_text(format!("已新建歌单「{name}」").into());
+                    flash_status(&app2, &format!("已新建歌单「{name}」"));
                     dlog(&format!("PLAYLIST_CREATE id={pid} name={name} track={track:?}"));
                     if let Some(track) = track {
                         dlog(&format!("PLAYLIST_ADD id={track} playlist={pid}"));
@@ -1756,7 +1765,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(pid) = pid {
                         st.borrow().db.clear_playlist(pid);
                         dlog(&format!("PLAYLIST_CLEAR id={pid}"));
-                        app2.set_status_text("歌单已清空".into());
+                        flash_status(&app2, "歌单已清空");
                         reload = true;
                     }
                 }
@@ -1764,7 +1773,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(pid) = pid {
                         st.borrow().db.delete_playlist(pid);
                         dlog(&format!("PLAYLIST_DELETE id={pid}"));
-                        app2.set_status_text("歌单已删除".into());
+                        flash_status(&app2, "歌单已删除");
                         close_modal(&app2, &st);
                         enter_route(&app2, &st, 3);
                         return;
@@ -1797,7 +1806,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let cur = st.borrow().current_id;
             match cur {
                 Some(id) => open_tag_editor(&app2, &st, id),
-                None => app2.set_status_text("先在列表里点一首歌".into()),
+                None => flash_status(&app2, "先在列表里点一首歌"),
             }
         });
         let app2 = app.clone_strong();
@@ -1828,6 +1837,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let st = state.clone();
         app.on_tag_save_requested(move || {
             start_tag_save(&app2, &st);
+        });
+        // 标签页内：单曲编辑入口（用列表里选中的那首，不是正在播放的）
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_tag_edit_requested(move || {
+            let Some(id) = tag_selected_id(&app2, &st) else {
+                app2.set_tag_page_status("先在列表里选一首歌".into());
+                return;
+            };
+            open_tag_editor(&app2, &st, id);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_tag_batch_match_requested(move || {
+            start_tag_batch_match(&app2, &st);
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_tag_batch_cancel_requested(move || {
+            let cancel = st.borrow().tag_batch_cancel.clone();
+            if let Some(c) = cancel {
+                c.store(true, Ordering::Relaxed);
+                app2.set_tag_page_status("正在停止批量匹配…".into());
+                dlog("TAG_BATCH_MATCH_CANCEL");
+            }
         });
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -3357,7 +3391,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // 别的窗口后面，提一下更符合预期（首次点击的根因不在这里）
             let ok = shell::activate_main();
             dlog(&format!("WIN_ACTIVATE ok={ok}"));
-            // 无边框后客户区尺寸才等于窗口尺寸，重新记录普通模式的还原尺寸
+            // 无边框后客户区尺寸才等于窗口尺寸，重新记录普通模式的还原尺寸；
+            // 同时把启动尺寸校正回 1120×640（高 DPI + 无边框创建时偶尔会把标题栏高度算进客户区）
+            if !st.borrow().mini {
+                app2.window().set_size(slint::WindowSize::Logical(slint::LogicalSize::new(
+                    1120.0, 640.0,
+                )));
+            }
             let sz = app2.window().size();
             st.borrow_mut().normal_size = (sz.width, sz.height);
         });
@@ -3718,14 +3758,19 @@ fn reload_list_for_sort(app: &AppWindow, state: &Rc<RefCell<AppState>>, route: i
     enter_route(app, state, route);
 }
 
-/// 顶栏状态文案短暂提示，2.5s 后恢复原文案（不常驻计时器）
+/// 底部轻提示：一次性操作反馈（定位、收藏、失败等），约 2 秒后淡出，不占用顶栏
 fn flash_status(app: &AppWindow, msg: &str) {
-    let prev = app.get_status_text();
-    app.set_status_text(msg.into());
+    app.set_toast_text(msg.into());
+    app.set_toast_on(true);
+    let gen = TOAST_GEN.fetch_add(1, Ordering::Relaxed) + 1;
     let app2 = app.clone_strong();
-    slint::Timer::single_shot(Duration::from_millis(2500), move || {
-        app2.set_status_text(prev.clone());
+    slint::Timer::single_shot(Duration::from_millis(2000), move || {
+        // 期间又来了新提示就不关，交给新提示自己的计时器
+        if TOAST_GEN.load(Ordering::Relaxed) == gen {
+            app2.set_toast_on(false);
+        }
     });
+    dlog(&format!("TOAST {msg}"));
 }
 
 /// 定位当前播放曲目：在当前列表里找到它并滚到视野内
@@ -4905,7 +4950,7 @@ fn toggle_fav_at(app: &AppWindow, state: &Rc<RefCell<AppState>>, abs: usize, det
     if state.borrow().current_id == Some(id) {
         app.set_is_fav(on);
     }
-    app.set_status_text(if on { "已收藏" } else { "已取消收藏" }.into());
+    flash_status(app, if on { "已收藏" } else { "已取消收藏" });
     if app.get_route() == 4 {
         enter_route(app, state, 4);
     }
@@ -5017,7 +5062,7 @@ fn writable_id(app: &AppWindow, state: &Rc<RefCell<AppState>>) -> Option<i64> {
     let id = s.editing?;
     if let Some(msg) = playing_guard(&s, id) {
         app.set_tag_status(msg.clone().into());
-        app.set_status_text(msg.into());
+        flash_status(app, &msg);
         dlog(&format!("TAG_WRITE_BLOCK id={id} reason=playing"));
         return None;
     }
@@ -5632,6 +5677,103 @@ fn start_tag_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     });
 }
 
+/// 批量自动匹配：对标签页当前列表逐首取候选并自动选最符合的一条。
+/// 和单曲匹配一致，结果只进内存（tag_pending），点「保存」才写文件标签。
+fn start_tag_batch_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    if app.get_tag_page_busy() {
+        return;
+    }
+    let (ids, db, tx) = {
+        let s = state.borrow();
+        (s.list.all_ids.clone(), s.db.clone(), s.meta_tx.clone())
+    };
+    let total = ids.len();
+    if total == 0 {
+        app.set_tag_page_status("曲库为空，先扫描目录".into());
+        return;
+    }
+    let image_src = app.get_tag_image_source();
+    let lyrics_src = app.get_tag_lyrics_source();
+    let combo = app.get_tag_combo();
+    let exp_on = app.get_cfg_exp_source();
+    if (image_src == 3 || lyrics_src == 2) && !exp_on {
+        app.set_tag_page_status("中文实验源未开启：设置 → 网络 → 中文实验源".into());
+        return;
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.borrow_mut().tag_batch_cancel = Some(cancel.clone());
+    app.set_tag_batch_running(true);
+    app.set_tag_page_busy(true);
+    app.set_tag_page_status(format!("批量匹配 0/{total}…").into());
+    dlog(&format!(
+        "TAG_BATCH_MATCH_START n={total} img={image_src} lrc={lyrics_src} combo={combo} exp={exp_on}"
+    ));
+    // 逐首匹配每首要跑十几次网络请求，串行太慢；固定 4 个并发，够快又不至于打爆接口
+    let workers = 4usize.min(total);
+    let ids = Arc::new(ids);
+    let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ok_n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fail_n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    std::thread::spawn(move || {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let ids = ids.clone();
+            let next = next.clone();
+            let done = done.clone();
+            let ok_n = ok_n.clone();
+            let fail_n = fail_n.clone();
+            let cancel = cancel.clone();
+            let db = db.clone();
+            let tx = tx.clone();
+            handles.push(std::thread::spawn(move || loop {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= ids.len() {
+                    break;
+                }
+                let id = ids[i];
+                match db.track(id) {
+                    Some(row) => match match_tag_row(&row, image_src, lyrics_src, combo, exp_on) {
+                        Ok((id, p, _note)) => {
+                            ok_n.fetch_add(1, Ordering::Relaxed);
+                            let _ = tx.send(MetaEvent::TagBatchItem(Box::new((id, p))));
+                        }
+                        Err(_) => {
+                            fail_n.fetch_add(1, Ordering::Relaxed);
+                        }
+                    },
+                    None => {
+                        fail_n.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+                let _ = tx.send(MetaEvent::TagBatch {
+                    done: d,
+                    total,
+                    ok: ok_n.load(Ordering::Relaxed),
+                    fail: fail_n.load(Ordering::Relaxed),
+                    finished: false,
+                    stopped: false,
+                });
+            }));
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+        let _ = tx.send(MetaEvent::TagBatch {
+            done: done.load(Ordering::Relaxed),
+            total,
+            ok: ok_n.load(Ordering::Relaxed),
+            fail: fail_n.load(Ordering::Relaxed),
+            finished: true,
+            stopped: cancel.load(Ordering::Relaxed),
+        });
+    });
+}
+
 /// 保存兜底：只有这里会把内存里的匹配结果写进文件标签。
 fn start_tag_save(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     if app.get_tag_page_busy() {
@@ -5988,7 +6130,7 @@ fn handle_meta(app: &AppWindow, state: &Rc<RefCell<AppState>>, ev: MetaEvent) {
                     }
                     app.set_tag_status(w.note.clone().into());
                     app.set_lrc_status(w.note.clone().into());
-                    app.set_status_text(w.note.clone().into());
+                    flash_status(app, &w.note);
                     dlog(&format!("TAG_SAVE ok id={} note={}", w.id, w.note));
                 }
                 Err(e) => {
@@ -6043,6 +6185,34 @@ fn handle_meta(app: &AppWindow, state: &Rc<RefCell<AppState>>, ev: MetaEvent) {
                     app.set_tag_page_status(e.clone().into());
                     dlog(&format!("TAG_MATCH_FAIL err={e}"));
                 }
+            }
+        }
+        MetaEvent::TagBatchItem(payload) => {
+            let (id, p) = *payload;
+            let n = {
+                let mut s = state.borrow_mut();
+                s.tag_pending.insert(id, p);
+                s.tag_pending.len()
+            };
+            app.set_tag_pending(n as i32);
+        }
+        MetaEvent::TagBatch { done, total, ok, fail, finished, stopped } => {
+            if finished {
+                state.borrow_mut().tag_batch_cancel = None;
+                app.set_tag_batch_running(false);
+                app.set_tag_page_busy(false);
+                let msg = format!(
+                    "{}：成功 {ok} · 未匹配 {fail}",
+                    if stopped { "批量匹配已停止" } else { "批量匹配完成" }
+                );
+                app.set_tag_page_status(msg.into());
+                dlog(&format!(
+                    "TAG_BATCH_MATCH_DONE total={total} ok={ok} fail={fail} stopped={stopped}"
+                ));
+            } else {
+                app.set_tag_page_status(
+                    format!("批量匹配 {done}/{total} · 成功 {ok} · 未匹配 {fail}").into(),
+                );
             }
         }
         MetaEvent::TagSave { done, total, ok, fail, note, finished } => {
@@ -6260,7 +6430,7 @@ fn remove_detail_item(app: &AppWindow, state: &Rc<RefCell<AppState>>, abs: usize
     };
     state.borrow().db.remove_from_playlist(pid, id);
     reload_playlist_detail(app, state);
-    app.set_status_text("已从歌单移除".into());
+    flash_status(app, "已从歌单移除");
     dlog(&format!("PLAYLIST_REMOVE id={id} playlist={pid}"));
 }
 
@@ -6431,7 +6601,7 @@ fn drain_audio(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
                     Some(id) => play_track(app, state, id, 0.0, true),
                     None => {
                         app.set_is_playing(false);
-                        app.set_status_text("播放结束".into());
+                        flash_status(app, "播放结束");
                     }
                 }
             }
@@ -6606,7 +6776,8 @@ fn play_row_with(
 ) {
     let mut s = state.borrow_mut();
     let Some(engine) = s.engine.clone() else {
-        app.set_status_text("音频设备不可用".into());
+        drop(s);
+        flash_status(app, "音频设备不可用");
         return;
     };
     s.queue.jump_to_id(row.id);

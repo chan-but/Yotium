@@ -122,7 +122,9 @@ component NavPill inherits Rectangle {
     in property <bool> active: false;
     callback clicked();
 
-    height: 54px;
+    // 高度随窗口收放：640 高时 8 个入口仍要完整露出来，不能被底栏压住
+    min-height: 44px;
+    preferred-height: 54px;
     width: 172px;
     border-radius: 16px;
     border-width: 1px;
@@ -1250,12 +1252,18 @@ component TagPage inherits Rectangle {
     in property <string> status: "";
     in property <bool> busy: false;
     in property <int> pending: 0;
+    /// 批量匹配进行中：按钮变成「停止匹配」
+    in property <bool> batch-running: false;
 
     callback image-picked(int);
     callback lyrics-picked(int);
     callback combo-toggled();
     callback match-clicked();
     callback save-clicked();
+    /// 单曲编辑标签（打开标签编辑器）
+    callback edit-clicked();
+    callback batch-match-clicked();
+    callback batch-cancel-clicked();
 
     in-out property <bool> img-menu-open: false;
     in-out property <bool> lyr-menu-open: false;
@@ -1303,15 +1311,32 @@ component TagPage inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; background: transparent; }
             Text {
-                text: root.busy ? "处理中…" : root.status;
+                text: (root.busy && !root.batch-running) ? "处理中…" : root.status;
                 color: root.status == "" ? transparent : #9a9ab0;
                 font-size: 12px;
                 vertical-alignment: center;
                 overflow: elide;
-                width: 260px;
+                width: 300px;
             }
             Capsule {
-                label: root.busy ? "匹配中…" : "开始匹配";
+                label: "编辑标签";
+                can-click: root.sel-index >= 0 && !root.busy;
+                clicked => { root.edit-clicked(); }
+            }
+            Capsule {
+                label: root.batch-running ? "停止匹配" : "批量匹配";
+                active: true;
+                can-click: root.batch-running || !root.busy;
+                clicked => {
+                    if (root.batch-running) {
+                        root.batch-cancel-clicked();
+                    } else {
+                        root.batch-match-clicked();
+                    }
+                }
+            }
+            Capsule {
+                label: root.busy ? "匹配中…" : "单曲匹配";
                 active: true;
                 can-click: !root.busy;
                 clicked => { root.match-clicked(); }
@@ -1354,7 +1379,7 @@ component TagPage inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; background: transparent; }
             Text {
-                text: "单行匹配；点保存才写文件标签";
+                text: "匹配只进内存，点「保存」才写文件标签";
                 color: #5a5a70;
                 font-size: 12px;
                 vertical-alignment: center;
@@ -3035,6 +3060,10 @@ export component AppWindow inherits Window {
     title: "Yotium";
     // 初始尺寸由 Rust 设定（1120×640 逻辑像素）；这里不绑死宽高，
     // 否则用户放大/最大化窗口时根布局不会跟着变，只会多出空白
+    // 最小尺寸：常规界面 1120×640（再小列表与控制栏就会挤压变形）；
+    // 迷你窗内容只占 380×140，此时同步放宽，否则窗口压不小
+    min-width: root.mini ? 380px : 1120px;
+    min-height: root.mini ? 140px : 640px;
     background: #0d0d11;
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 13px;
@@ -3091,6 +3120,9 @@ export component AppWindow inherits Window {
     animate lyric-manual-y { duration: 200ms; easing: ease-out; }
 
     in-out property <string> status-text: "等待扫描";
+    /// 底部轻提示：一次性操作反馈（定位、收藏、失败等），约 2 秒后淡出
+    in-out property <string> toast-text: "";
+    in-out property <bool> toast-on: false;
     in-out property <string> now-title: "未在播放";
     in-out property <string> now-artist: "";
     in-out property <string> now-album: "";
@@ -3384,11 +3416,17 @@ export component AppWindow inherits Window {
     in-out property <bool> tag-page-busy: false;
     /// 已匹配、尚未写盘的曲目数
     in-out property <int> tag-pending: 0;
+    /// 批量自动匹配进行中
+    in-out property <bool> tag-batch-running: false;
     callback tag-image-source-changed(int);
     callback tag-lyrics-source-changed(int);
     callback tag-combo-toggled();
     callback tag-match-requested();
     callback tag-save-requested();
+    /// 单曲编辑标签（标签页内入口）
+    callback tag-edit-requested();
+    callback tag-batch-match-requested();
+    callback tag-batch-cancel-requested();
 
     // ---------- 顶栏：品牌 + 胶囊导航 ----------
     // 迷你模式下整块从布局中移除（visible 仍会占最小尺寸，导致窗口压不到 380×140）
@@ -3573,10 +3611,6 @@ export component AppWindow inherits Window {
             sort-changed(i) => { root.sort-changed(i); }
             sort-dir-toggled => { root.sort-dir-toggled(); }
             mode: 0;
-            action-label: root.select-mode ? "退出批量" : "批量标签";
-            action2-label: root.select-mode && root.sel-count > 0 ? "开始匹配" : "";
-            note: root.select-mode ? "已选 " + root.sel-count + " 首" : "";
-            select-mode: root.select-mode;
             empty-text: "还没有曲目，点右上角「选择目录」开始扫描";
             items: root.route == 0 ? root.rows : [];
             start: root.rows-start;
@@ -3591,8 +3625,6 @@ export component AppWindow inherits Window {
             row-artist-part(i, j) => { root.row-artist-part(i, j); }
             row-fav(i) => { root.row-fav(i); }
             row-add(i) => { root.row-add(i); }
-            action-clicked => { root.batch-mode-toggle(); }
-            action2-clicked => { root.batch-open-panel(); }
             show-search: true;
             search-text <=> root.search-query;
             search-edited(t) => { root.search-changed(t); }
@@ -3725,11 +3757,15 @@ export component AppWindow inherits Window {
             status: root.tag-page-status;
             busy: root.tag-page-busy;
             pending: root.tag-pending;
+            batch-running: root.tag-batch-running;
             image-picked(i) => { root.tag-image-source-changed(i); }
             lyrics-picked(i) => { root.tag-lyrics-source-changed(i); }
             combo-toggled => { root.tag-combo-toggled(); }
             match-clicked => { root.tag-match-requested(); }
             save-clicked => { root.tag-save-requested(); }
+            edit-clicked => { root.tag-edit-requested(); }
+            batch-match-clicked => { root.tag-batch-match-requested(); }
+            batch-cancel-clicked => { root.tag-batch-cancel-requested(); }
         }
 
         // ===== 5 搜索 =====
@@ -5027,11 +5063,13 @@ export component AppWindow inherits Window {
                 clicked => { root.prev-requested(); }
             }
             Rectangle {
-                x: (inner-w - 212px) / 2 + 84px;
-                y: 14px;
-                width: 46px;
-                height: 46px;
-                border-radius: 23px;
+                // 外圈直径 36：上缘在进度条下缘再留 1px，不再盖住进度条；
+                // 圆心保持在 y=37，与两侧控制键的对齐关系不变
+                x: (inner-w - 212px) / 2 + 89px;
+                y: 19px;
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
                 background: b_play.has-hover
                     ? @linear-gradient(135deg, #ab9bff 0%, #7563f0 100%)
                     : @linear-gradient(135deg, #9a89ff 0%, #6450e0 100%);
@@ -5176,6 +5214,33 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+        }
+    }
+
+    // ---------- 底部轻提示：一次性反馈，约 2 秒后淡出 ----------
+    // 迷你窗整屏都是播放器，不放提示；其余模式贴在底栏上方（沉浸/聚焦时贴窗口底部）
+    if !root.mini && root.toast-text != "" : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.immersive || root.focus-mode
+            ? parent.height - 46px
+            : parent.height - 102px - 46px;
+        width: toast_label.preferred-width + 36px;
+        height: 32px;
+        border-radius: 16px;
+        background: #23222ef5;
+        border-width: 1px;
+        border-color: #ffffff1f;
+        opacity: root.toast-on ? 1.0 : 0.0;
+        animate opacity { duration: 220ms; easing: ease-out; }
+
+        toast_label := Text {
+            width: 100%;
+            height: 100%;
+            text: root.toast-text;
+            color: #e9e3ff;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 
