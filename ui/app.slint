@@ -3717,9 +3717,9 @@ export component AppWindow inherits Window {
             total: root.route == 9 ? root.rows-total : 0;
             scroll-y <=> root.scroll-recents;
             sel-index <=> root.list-sel;
-            image-labels: ["图片源 · iTunes", "图片源 · CoverArt", "图片源 · 混合"];
+            image-labels: ["图片源 · iTunes", "图片源 · CoverArt", "图片源 · 混合", "图片源 · 中文实验源"];
             image-index: root.tag-image-source;
-            lyrics-labels: ["歌词源 · LRCLIB", "歌词源 · 混合"];
+            lyrics-labels: ["歌词源 · LRCLIB", "歌词源 · 混合", "歌词源 · 中文实验源"];
             lyrics-index: root.tag-lyrics-source;
             combo: root.tag-combo;
             status: root.tag-page-status;
@@ -4347,7 +4347,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 height: 26px;
                                 spacing: 8px;
-                                Text { text: "中文实验源（网易/QQ/酷我/酷狗，默认关）"; color: #7a7a90; font-size: 12px; vertical-alignment: center; }
+                                Text { text: "中文实验源（网易云 / QQ 音乐，默认关）"; color: #7a7a90; font-size: 12px; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                 Capsule {
                                     label: root.cfg-exp-source ? "已开启" : "已关闭";
@@ -4356,7 +4356,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             Text {
-                                text: "实验源属于非官方接口：受版权限制的曲目可能取不到，接口也可能随时失效；保持关闭时不会发起任何后台请求。封面检索顺序为 iTunes 优先，失败再回落 Cover Art Archive。";
+                                text: "实验源属于非官方接口：受版权限制的曲目可能取不到，接口也可能随时失效；保持关闭时不会发起任何后台请求。开启后标签页可用「中文实验源」，混合源会合并网易云 / QQ 音乐 / LRCLIB / iTunes / CoverArt 的候选。";
                                 color: #5f5f74;
                                 font-size: 10px;
                                 wrap: word-wrap;

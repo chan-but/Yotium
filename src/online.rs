@@ -272,3 +272,206 @@ fn search_covers_caa(
 pub fn fetch_image(url: &str) -> Result<Vec<u8>, String> {
     net::get(url, UA_TIMEOUT).map_err(|e| format!("下载封面失败：{e}"))
 }
+
+// ---------------- 中文实验源：网易云音乐 + QQ 音乐 ----------------
+//
+// 两家都是非官方接口：不需要登录，但受版权/风控影响可能随时失效。
+// 只在设置里打开「中文实验源」时才会调用。
+
+const CN_TIMEOUT: u32 = 12000;
+
+#[derive(Clone, Debug)]
+pub struct CnHit {
+    /// 来源展示名：网易云 / QQ 音乐
+    pub source: &'static str,
+    /// 检索键：网易云是歌曲 id，QQ 音乐是 songmid
+    pub key: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// 秒
+    pub duration: f64,
+    /// 专辑封面 URL（网易云要走详情接口，先留空）
+    pub cover: String,
+}
+
+pub struct CnSearch {
+    pub hits: Vec<CnHit>,
+    pub notes: Vec<String>,
+}
+
+/// 同时问网易云与 QQ 音乐；任意一家失败只记一条 note，不影响另一家。
+pub fn search_cn(title: &str, artist: &str, limit: usize) -> CnSearch {
+    let q = format!("{} {}", title.trim(), artist.trim()).trim().to_string();
+    let mut hits = Vec::new();
+    let mut notes = Vec::new();
+    match cn_netease_search(&q, limit) {
+        Ok(mut h) => hits.append(&mut h),
+        Err(e) => notes.push(format!("网易云：{e}")),
+    }
+    match cn_qq_search(&q, limit) {
+        Ok(mut h) => hits.append(&mut h),
+        Err(e) => notes.push(format!("QQ 音乐：{e}")),
+    }
+    CnSearch { hits, notes }
+}
+
+fn join_artist(v: Option<&Value>, key: &str) -> String {
+    v.map(|arr| {
+        arr.arr()
+            .iter()
+            .filter_map(|x| x.get(key).map(|n| n.str_or_empty()))
+            .filter(|n| !n.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" / ")
+    })
+    .unwrap_or_default()
+}
+
+fn cn_netease_search(q: &str, limit: usize) -> Result<Vec<CnHit>, String> {
+    let url = format!(
+        "https://music.163.com/api/search/get?s={}&type=1&limit={}",
+        net::url_encode(q),
+        limit.max(1)
+    );
+    let body = net::get(&url, CN_TIMEOUT).map_err(|e| format!("搜索失败：{e}"))?;
+    let root = net::parse(&body).map_err(|e| format!("响应解析失败：{e}"))?;
+    let songs = root
+        .get("result")
+        .and_then(|r| r.get("songs"))
+        .map(|v| v.arr())
+        .unwrap_or(&[]);
+    let mut out = Vec::new();
+    for s in songs {
+        let id = s.get("id").and_then(|v| v.num()).unwrap_or(0.0) as i64;
+        if id <= 0 {
+            continue;
+        }
+        out.push(CnHit {
+            source: "网易云",
+            key: id.to_string(),
+            title: text(s.get("name")),
+            artist: join_artist(s.get("artists"), "name"),
+            album: text(s.get("album").and_then(|a| a.get("name"))),
+            duration: s.get("duration").and_then(|v| v.num()).unwrap_or(0.0) / 1000.0,
+            cover: String::new(),
+        });
+    }
+    Ok(out)
+}
+
+fn cn_qq_search(q: &str, limit: usize) -> Result<Vec<CnHit>, String> {
+    let url = format!(
+        "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?new_json=1&p=1&n={}&w={}&format=json",
+        limit.max(1),
+        net::url_encode(q)
+    );
+    let body = net::get(&url, CN_TIMEOUT).map_err(|e| format!("搜索失败：{e}"))?;
+    let root = net::parse(&body).map_err(|e| format!("响应解析失败：{e}"))?;
+    let songs = root
+        .get("data")
+        .and_then(|d| d.get("song"))
+        .and_then(|s| s.get("list"))
+        .map(|v| v.arr())
+        .unwrap_or(&[]);
+    let mut out = Vec::new();
+    for s in songs {
+        let mid = text(s.get("mid"));
+        if mid.is_empty() {
+            continue;
+        }
+        let album_mid = text(s.get("album").and_then(|a| a.get("mid")));
+        let cover = if album_mid.is_empty() {
+            String::new()
+        } else {
+            format!("https://y.gtimg.cn/music/photo_new/T002R500x500M000{album_mid}.jpg")
+        };
+        out.push(CnHit {
+            source: "QQ 音乐",
+            key: mid,
+            title: text(s.get("name")),
+            artist: join_artist(s.get("singer"), "name"),
+            album: text(s.get("album").and_then(|a| a.get("name"))),
+            duration: s.get("interval").and_then(|v| v.num()).unwrap_or(0.0),
+            cover,
+        });
+    }
+    Ok(out)
+}
+
+/// 中文源的专辑封面：QQ 音乐直接有 URL；网易云要再问一次详情接口。
+pub fn fetch_cn_cover(hit: &CnHit) -> Result<Vec<u8>, String> {
+    if !hit.cover.is_empty() {
+        return fetch_image(&hit.cover);
+    }
+    if hit.source == "网易云" {
+        let url = format!(
+            "https://music.163.com/api/song/detail?ids=%5B{}%5D",
+            hit.key
+        );
+        let body = net::get(&url, CN_TIMEOUT).map_err(|e| format!("详情失败：{e}"))?;
+        let root = net::parse(&body).map_err(|e| format!("详情解析失败：{e}"))?;
+        let pic = root
+            .get("songs")
+            .and_then(|v| v.arr().first())
+            .and_then(|s| s.get("album"))
+            .and_then(|a| a.get("picUrl"))
+            .map(|v| v.str_or_empty().to_string())
+            .unwrap_or_default();
+        if pic.is_empty() {
+            return Err("网易云没有封面".into());
+        }
+        return fetch_image(&format!("{pic}?param=500y500"));
+    }
+    Err("没有封面地址".into())
+}
+
+pub struct CnLyric {
+    pub text: String,
+    pub synced: bool,
+}
+
+pub fn fetch_cn_lyrics(hit: &CnHit) -> Result<CnLyric, String> {
+    if hit.source == "网易云" {
+        let url = format!(
+            "https://music.163.com/api/song/lyric?id={}&lv=-1&tv=-1",
+            hit.key
+        );
+        let body = net::get(&url, CN_TIMEOUT).map_err(|e| format!("歌词失败：{e}"))?;
+        let root = net::parse(&body).map_err(|e| format!("歌词解析失败：{e}"))?;
+        let lrc = root
+            .get("lrc")
+            .and_then(|l| l.get("lyric"))
+            .map(|v| v.str_or_empty().to_string())
+            .unwrap_or_default();
+        if lrc.trim().is_empty() {
+            return Err("网易云没有歌词".into());
+        }
+        let synced = lrc.contains("[00:");
+        return Ok(CnLyric { text: lrc, synced });
+    }
+    // QQ 音乐歌词接口必须带 Referer，否则返回 -1310
+    let url = format!(
+        "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid={}&format=json&nobase64=1",
+        hit.key
+    );
+    let body = net::get_with_headers(&url, CN_TIMEOUT, &[("Referer", "https://y.qq.com/")])
+        .map_err(|e| format!("歌词失败：{e}"))?;
+    let root = net::parse(&body).map_err(|e| format!("歌词解析失败：{e}"))?;
+    let lrc = unescape_html(text(root.get("lyric")));
+    if lrc.trim().is_empty() {
+        return Err("QQ 音乐没有歌词".into());
+    }
+    let synced = lrc.contains("[00:");
+    Ok(CnLyric { text: lrc, synced })
+}
+
+fn unescape_html(s: String) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&#58;", ":")
+}

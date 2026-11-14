@@ -1808,11 +1808,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // ---- 标签页（route 9） ----
         let app2 = app.clone_strong();
         app.on_tag_image_source_changed(move |i| {
-            app2.set_tag_image_source(i.clamp(0, 2));
+            app2.set_tag_image_source(i.clamp(0, 3));
         });
         let app2 = app.clone_strong();
         app.on_tag_lyrics_source_changed(move |i| {
-            app2.set_tag_lyrics_source(i.clamp(0, 1));
+            app2.set_tag_lyrics_source(i.clamp(0, 2));
         });
         let app2 = app.clone_strong();
         app.on_tag_combo_toggled(move || {
@@ -5285,7 +5285,7 @@ fn match_score(h: &online::LrcHit, row: &db::TrackRow) -> f32 {
 }
 
 fn start_batch(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
-    let (ids, threshold, db, tx, current, backup) = {
+    let (ids, threshold, db, tx, current, backup, exp_on) = {
         let s = state.borrow();
         let mut ids: Vec<i64> = s.selected.iter().copied().collect();
         ids.sort_unstable();
@@ -5296,6 +5296,7 @@ fn start_batch(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             s.meta_tx.clone(),
             s.current_id,
             s.db.setting("tag.backup").map(|v| v != "0").unwrap_or(true),
+            s.db.setting("net.exp").map(|v| v == "1").unwrap_or(false),
         )
     };
     if ids.is_empty() {
@@ -5330,46 +5331,31 @@ fn start_batch(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             };
             let path = PathBuf::from(&row.path);
             let mut written = false;
-            if let Ok(hits) = online::search_lyrics(&row.title, &row.artist, &row.album) {
-                if let Some(best) = hits
-                    .iter()
-                    .max_by(|a, b| match_score(a, &row).total_cmp(&match_score(b, &row)))
-                {
-                    let score = match_score(best, &row);
-                    if score >= threshold {
-                        if Some(*id) == current {
-                            skip += 1;
-                        } else {
-                            let text = best
-                                .synced
-                                .clone()
-                                .unwrap_or_else(|| best.plain.clone());
-                            if !text.trim().is_empty()
-                                && tagwrite::write_lyrics(
-                                    &path,
-                                    backup,
-                                    Some(&text),
-                                    best.synced.is_some(),
-                                )
-                                .is_ok()
-                            {
-                                let (mt, sz) = file_stamp(&path);
-                                let _ = db.update_track_file(
-                                    *id,
-                                    &row.title,
-                                    &row.artist,
-                                    &row.album,
-                                    row.year,
-                                    row.track_no,
-                                    mt,
-                                    sz,
-                                    None,
-                                    Some(&text),
-                                );
-                                write += 1;
-                                written = true;
-                            }
-                        }
+            let mut notes: Vec<String> = Vec::new();
+            let mode = if exp_on { 1 } else { 0 };
+            if let Some(best) = best_lyrics(&row, mode, exp_on, None, &mut notes) {
+                let score = best.score;
+                if score >= threshold {
+                    if Some(*id) == current {
+                        skip += 1;
+                    } else if !best.text.trim().is_empty()
+                        && tagwrite::write_lyrics(&path, backup, Some(&best.text), best.synced).is_ok()
+                    {
+                        let (mt, sz) = file_stamp(&path);
+                        let _ = db.update_track_file(
+                            *id,
+                            &row.title,
+                            &row.artist,
+                            &row.album,
+                            row.year,
+                            row.track_no,
+                            mt,
+                            sz,
+                            None,
+                            Some(&best.text),
+                        );
+                        write += 1;
+                        written = true;
                     }
                 }
             }
@@ -5407,69 +5393,214 @@ fn tag_selected_id(app: &AppWindow, state: &Rc<RefCell<AppState>>) -> Option<i64
     }
 }
 
-/// 单行匹配：封面按图片源取候选（混合时合并 iTunes 与 CoverArt），
-/// 歌词走 LRCLIB；组合源开启时封面与歌词一起取。结果只进内存。
-fn match_tag_row(
-    row: &db::TrackRow,
-    image_src: i32,
-    _lyrics_src: i32,
-    combo: bool,
-) -> Result<(i64, PendingTag, String), String> {
-    let mut p = PendingTag::default();
-
-    let want_itunes = combo || image_src != 1;
-    let want_caa = combo || image_src == 1 || image_src == 2;
-    let mut covers: Vec<(online::CoverHit, Vec<u8>)> = Vec::new();
-    if want_itunes {
-        covers.extend(online::search_covers_itunes(&row.title, &row.artist, 3));
-    }
-    if want_caa {
-        if let Ok(mut more) = online::search_covers(&row.title, &row.artist, 3, false, true) {
-            covers.append(&mut more);
+fn cn_score(h: &online::CnHit, row: &db::TrackRow) -> f32 {
+    let t = dice(&h.title, &row.title);
+    let a = dice(&h.artist, &row.artist);
+    let d = if h.duration <= 0.0 || row.duration <= 0.0 {
+        0.5
+    } else {
+        let diff = (h.duration - row.duration).abs();
+        if diff <= 3.0 {
+            1.0
+        } else if diff <= 10.0 {
+            0.5
+        } else {
+            0.0
         }
-    }
-    if let Some((hit, bytes)) = covers.into_iter().max_by(|(a, _), (b, _)| {
-        dice(&a.release, &row.album).total_cmp(&dice(&b.release, &row.album))
-    }) {
-        p.cover_label = hit.release;
-        p.cover = Some(bytes);
-    }
+    };
+    t * 0.5 + a * 0.3 + d * 0.2
+}
 
-    if let Ok(hits) = online::search_lyrics(&row.title, &row.artist, &row.album) {
-        if let Some(best) = hits
-            .iter()
-            .max_by(|a, b| match_score(a, row).total_cmp(&match_score(b, row)))
-        {
-            let text = best.synced.clone().unwrap_or_else(|| best.plain.clone());
-            if !text.trim().is_empty() {
-                p.lyrics = Some(text);
-                p.synced = best.synced.is_some();
-                p.lyrics_label = if best.synced.is_some() {
-                    "同步歌词".to_string()
-                } else {
-                    "纯文本歌词".to_string()
-                };
+/// 中文源候选按匹配度降序，只保留标题/艺人有一定重合的
+fn cn_ranked<'a>(cn: &'a online::CnSearch, row: &db::TrackRow) -> Vec<(&'a online::CnHit, f32)> {
+    let mut v: Vec<(&online::CnHit, f32)> = cn
+        .hits
+        .iter()
+        .map(|h| (h, cn_score(h, row)))
+        .filter(|(_, s)| *s >= 0.5)
+        .collect();
+    v.sort_by(|a, b| b.1.total_cmp(&a.1));
+    v
+}
+
+struct LyricCand {
+    text: String,
+    synced: bool,
+    score: f32,
+    label: String,
+}
+
+/// 歌词候选：0 只要 LRCLIB / 1 混合 / 2 只要中文实验源。
+/// 混合时先问中文源，命中度高（>=0.8）就不再等 LRCLIB，避免中文歌被 45s 超时拖住。
+fn best_lyrics(
+    row: &db::TrackRow,
+    mode: i32,
+    exp_on: bool,
+    pre: Option<&online::CnSearch>,
+    notes: &mut Vec<String>,
+) -> Option<LyricCand> {
+    let mut cands: Vec<LyricCand> = Vec::new();
+    if mode >= 1 && exp_on {
+        let owned;
+        let cn: &online::CnSearch = match pre {
+            Some(c) => c,
+            None => {
+                owned = online::search_cn(&row.title, &row.artist, 6);
+                &owned
+            }
+        };
+        for n in &cn.notes {
+            notes.push(n.clone());
+        }
+        // 最佳候选可能没有歌词（如单曲/纯音乐），按匹配度再试两条
+        for (best, sc) in cn_ranked(cn, row).into_iter().take(3) {
+            match online::fetch_cn_lyrics(best) {
+                Ok(l) => {
+                    cands.push(LyricCand {
+                        text: l.text,
+                        synced: l.synced,
+                        score: sc,
+                        label: best.source.to_string(),
+                    });
+                    break;
+                }
+                Err(e) => notes.push(format!("{}：{e}", best.source)),
             }
         }
     }
+    let cn_strong = cands.iter().any(|c| c.score >= 0.8);
+    if mode == 0 || (mode == 1 && !cn_strong) {
+        match online::search_lyrics(&row.title, &row.artist, &row.album) {
+            Ok(hits) => {
+                if let Some(best) = hits
+                    .iter()
+                    .max_by(|a, b| match_score(a, row).total_cmp(&match_score(b, row)))
+                {
+                    let text = best.synced.clone().unwrap_or_else(|| best.plain.clone());
+                    if !text.trim().is_empty() {
+                        cands.push(LyricCand {
+                            text,
+                            synced: best.synced.is_some(),
+                            score: match_score(best, row),
+                            label: "LRCLIB".to_string(),
+                        });
+                    }
+                }
+            }
+            Err(e) => notes.push(format!("LRCLIB：{e}")),
+        }
+    }
+    cands.into_iter().max_by(|a, b| a.score.total_cmp(&b.score))
+}
+
+/// 单行匹配：封面按图片源取候选（混合时合并 iTunes / CoverArt / 中文源），
+/// 歌词按歌词源取候选；组合源开启时封面与歌词一起取。结果只进内存。
+fn match_tag_row(
+    row: &db::TrackRow,
+    image_src: i32,
+    lyrics_src: i32,
+    combo: bool,
+    exp_on: bool,
+) -> Result<(i64, PendingTag, String), String> {
+    if (image_src == 3 || lyrics_src == 2) && !exp_on {
+        return Err("中文实验源未开启：设置 → 网络 → 中文实验源".to_string());
+    }
+    let mut p = PendingTag::default();
+    let mut notes: Vec<String> = Vec::new();
+
+    // 中文源只在需要时问一次：图片/歌词任一用到就查，结果给两边共用
+    let want_cn = exp_on && (combo || image_src >= 2 || lyrics_src >= 1);
+    let cn = if want_cn {
+        let s = online::search_cn(&row.title, &row.artist, 6);
+        for n in &s.notes {
+            notes.push(n.clone());
+        }
+        Some(s)
+    } else {
+        None
+    };
+
+    // ---- 封面 ----
+    // 中文源优先；单曲常常没有专辑封面，按匹配度退到下一个同名候选
+    if image_src == 2 || image_src == 3 || combo {
+        if let Some(cn) = &cn {
+            // 中文源候选先按标题/艺人筛过（>=0.5），有可用封面就优先；
+            // 混合模式下没找到再回落到 iTunes / CoverArt
+            let min_sc = 0.5;
+            for (hit, sc) in cn_ranked(cn, row).into_iter().take(4) {
+                if sc < min_sc {
+                    break;
+                }
+                match online::fetch_cn_cover(hit) {
+                    Ok(bytes) => {
+                        p.cover = Some(bytes);
+                        p.cover_label = format!(
+                            "{} · {}",
+                            hit.source,
+                            if hit.album.is_empty() { "封面" } else { hit.album.as_str() }
+                        );
+                        break;
+                    }
+                    Err(e) => notes.push(format!("{}：{e}", hit.source)),
+                }
+            }
+        }
+    }
+    if p.cover.is_none() && image_src != 3 {
+        let want_itunes = combo || image_src != 1;
+        let want_caa = combo || image_src == 1 || image_src == 2;
+        let mut covers: Vec<(online::CoverHit, Vec<u8>)> = Vec::new();
+        if want_itunes {
+            covers.extend(online::search_covers_itunes(&row.title, &row.artist, 3));
+        }
+        if want_caa {
+            if let Ok(mut more) = online::search_covers(&row.title, &row.artist, 3, false, true) {
+                covers.append(&mut more);
+            }
+        }
+        if let Some((hit, bytes)) = covers.into_iter().max_by(|(a, _), (b, _)| {
+            dice(&a.release, &row.album).total_cmp(&dice(&b.release, &row.album))
+        }) {
+            p.cover_label = hit.release;
+            p.cover = Some(bytes);
+        }
+    }
+
+    // ---- 歌词 ----
+    let lyr_mode = if combo { 1 } else { lyrics_src };
+    if let Some(c) = best_lyrics(row, lyr_mode, exp_on, cn.as_ref(), &mut notes) {
+        p.lyrics = Some(c.text);
+        p.synced = c.synced;
+        p.lyrics_label = format!(
+            "{} · {}",
+            c.label,
+            if c.synced { "同步歌词" } else { "纯文本歌词" }
+        );
+    }
 
     if p.cover.is_none() && p.lyrics.is_none() {
-        return Err("没有匹配到封面或歌词".to_string());
+        let why = if notes.is_empty() {
+            "没有匹配到封面或歌词".to_string()
+        } else {
+            format!("没有匹配到封面或歌词（{}）", notes.join("；"))
+        };
+        return Err(why);
     }
-    let mut note = String::new();
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(c) = &cn {
+        parts.push(format!("中文源 {} 条候选", c.hits.len()));
+    }
     if p.cover.is_some() {
-        note.push_str(&format!(
+        parts.push(format!(
             "封面：{}",
             if p.cover_label.is_empty() { "已找到" } else { p.cover_label.as_str() }
         ));
     }
     if p.lyrics.is_some() {
-        if !note.is_empty() {
-            note.push_str(" · ");
-        }
-        note.push_str(&p.lyrics_label);
+        parts.push(p.lyrics_label.clone());
     }
-    note.push_str("（未保存）");
+    parts.push("未保存".to_string());
+    let note = parts.join(" · ");
     Ok((row.id, p, note))
 }
 
@@ -5488,14 +5619,15 @@ fn start_tag_match(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let image_src = app.get_tag_image_source();
     let lyrics_src = app.get_tag_lyrics_source();
     let combo = app.get_tag_combo();
+    let exp_on = app.get_cfg_exp_source();
     app.set_tag_page_busy(true);
     app.set_tag_page_status("正在匹配…".into());
     let tx = state.borrow().meta_tx.clone();
     dlog(&format!(
-        "TAG_MATCH_START id={id} img={image_src} lrc={lyrics_src} combo={combo}"
+        "TAG_MATCH_START id={id} img={image_src} lrc={lyrics_src} combo={combo} exp={exp_on}"
     ));
     std::thread::spawn(move || {
-        let res = match_tag_row(&row, image_src, lyrics_src, combo);
+        let res = match_tag_row(&row, image_src, lyrics_src, combo, exp_on);
         let _ = tx.send(MetaEvent::TagMatch(Box::new(res)));
     });
 }

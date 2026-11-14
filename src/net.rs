@@ -91,8 +91,22 @@ fn split_url(url: &str) -> Result<(bool, String, u16, String), String> {
 
 /// 发一个 GET，返回响应体（仅 2xx）。
 pub fn get(url: &str, timeout_ms: u32) -> Result<Vec<u8>, String> {
+    get_with_headers(url, timeout_ms, &[])
+}
+
+/// 带自定义请求头的 GET（QQ 音乐歌词接口必须带 Referer）。
+pub fn get_with_headers(
+    url: &str,
+    timeout_ms: u32,
+    headers: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
     let (secure, host, port, path) = split_url(url)?;
     let agent = wide("Yotium/0.1 (+https://github.com/yotium)");
+    let hdr: String = headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
+    let hdr = if hdr.is_empty() { None } else { Some(hdr) };
     unsafe {
         let session = WinHttpOpen(
             agent.as_ptr(),
@@ -104,7 +118,15 @@ pub fn get(url: &str, timeout_ms: u32) -> Result<Vec<u8>, String> {
         if session.is_null() {
             return Err("WinHttpOpen 失败".into());
         }
-        let out = request(session, &host, port, &path, secure, timeout_ms);
+        let out = request(
+            session,
+            &host,
+            port,
+            &path,
+            secure,
+            timeout_ms,
+            hdr.as_deref(),
+        );
         WinHttpCloseHandle(session);
         out
     }
@@ -117,6 +139,7 @@ unsafe fn request(
     path: &str,
     secure: bool,
     timeout_ms: u32,
+    headers: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     let hostw = wide(host);
     let conn = WinHttpConnect(session, hostw.as_ptr(), port, 0);
@@ -149,7 +172,12 @@ unsafe fn request(
                 &mut policy as *mut u32 as *mut c_void,
                 4,
             );
-            if WinHttpSendRequest(req, std::ptr::null(), 0, std::ptr::null_mut(), 0, 0, 0) == 0 {
+            let hdrw = headers.map(wide);
+            let (hp, hl) = match &hdrw {
+                Some(h) => (h.as_ptr(), u32::MAX),
+                None => (std::ptr::null(), 0),
+            };
+            if WinHttpSendRequest(req, hp, hl, std::ptr::null_mut(), 0, 0, 0) == 0 {
                 return Err(format!("发送请求失败 ({})", GetLastError()));
             }
             if WinHttpReceiveResponse(req, std::ptr::null_mut()) == 0 {
