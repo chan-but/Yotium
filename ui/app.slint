@@ -1520,7 +1520,8 @@ component TagPage inherits Rectangle {
 
                 Flickable {
                     width: 100%;
-                    height: 100%;
+                    // 底部 64px 留给固定的「歌词 · 编辑」行：不跟着滚动，任何时候都点得到
+                    height: parent.height - 64px;
                     content-width: self.width;
                     content-height: Math.max(self.height, detail_col.preferred-height + 32px);
 
@@ -1638,6 +1639,36 @@ component TagPage inherits Rectangle {
                             background: Theme.line-2;
                         }
 
+                        if root.d-note != "" : Text {
+                            width: 100%;
+                            text: root.d-note;
+                            color: Theme.ink-4;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // 固定的歌词行：不随左栏滚动，按钮命中区域也就不会被 Flickable 的滚动手势吃掉
+                Rectangle {
+                    y: parent.height - 64px;
+                    width: 100%;
+                    height: 64px;
+                    background: Theme.surface;
+
+                    Rectangle {
+                        width: 100%;
+                        height: 1px;
+                        background: Theme.line-2;
+                    }
+
+                    VerticalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 2px;
+
                         HorizontalLayout {
                             height: 28px;
                             spacing: 8px;
@@ -1657,7 +1688,8 @@ component TagPage inherits Rectangle {
                             Rectangle { horizontal-stretch: 1; background: transparent; }
                             Capsule {
                                 label: "编辑";
-                                can-click: root.sel-index >= 0;
+                                // 只要左栏有曲目就允许点（不再依赖列表选中态，避免"看着能点却点不动"）
+                                can-click: root.d-title != "";
                                 clicked => { root.lyrics-edit-clicked(); }
                             }
                         }
@@ -1670,14 +1702,6 @@ component TagPage inherits Rectangle {
                             font-size: 12px;
                             overflow: elide;
                             wrap: no-wrap;
-                        }
-
-                        if root.d-note != "" : Text {
-                            width: 100%;
-                            text: root.d-note;
-                            color: Theme.ink-4;
-                            font-size: 11px;
-                            wrap: word-wrap;
                         }
                     }
                 }
@@ -5720,7 +5744,8 @@ export component AppWindow inherits Window {
             width: parent.width;
             height: parent.height;
             visible: root.veil > 0.001;
-            background: rgba(22, 16, 31, root.veil);
+            // 幕布颜色跟随主题：浅色下用浅底，避免切页瞬间闪一块黑
+            background: Theme.light ? rgba(242, 242, 247, root.veil) : rgba(22, 16, 31, root.veil);
         }
     }
 

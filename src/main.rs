@@ -1998,10 +1998,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let app2 = app.clone_strong();
         let st = state.clone();
         app.on_tag_lyrics_edit_requested(move || {
-            let id = match tag_selected_id(&app2, &st) {
+            // 以左栏正在展示的曲目为准：切换排序 / 重新进页会清掉列表选中态，
+            // 但左栏内容还在，这时仍应能编辑它，而不是点了没反应。
+            let id = ({
+                let s = st.borrow();
+                s.tag_detail_id
+            })
+            .or_else(|| tag_selected_id(&app2, &st));
+            let id = match id {
                 Some(id) => id,
                 None => {
                     app2.set_tag_page_status("先在列表里选一首歌".into());
+                    flash_status(&app2, "先在右侧列表点选一首歌");
                     return;
                 }
             };
@@ -3039,6 +3047,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let theme = theme.clamp(0, 2);
             st.borrow().db.set_setting("ui.theme", &theme.to_string());
             app2.set_cfg_theme(theme);
+            // 系统外框/边框色同步换，浅色下不再留深色边
+            shell::set_window_frame(theme == 2);
             dlog(&format!("SETTING theme={theme}"));
         });
         let app2 = app.clone_strong();
@@ -3670,7 +3680,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let st = state.clone();
         slint::Timer::single_shot(Duration::from_millis(120), move || {
             shell::make_borderless();
-            shell::set_dark_titlebar();
+            // 系统外框/边框色跟随当前主题，避免浅色下露出一圈黑边
+            shell::set_window_frame(cfg_theme == 2);
             // winit 之后仍可能按初始样式把系统按钮加回来，起一个低频卫兵兜底
             shell::start_borderless_guard();
             // 诊断埋点默认关闭，仅 YOTIUM_WDIAG=1 时采集首次点击现场

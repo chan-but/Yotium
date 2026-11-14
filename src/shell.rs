@@ -541,21 +541,23 @@ pub fn window_alive() -> bool {
     !h.is_null() && unsafe { IsWindow(h) != 0 }
 }
 
-/// 深色系统标题栏，避免浅色边框打断暗色界面
-pub fn set_dark_titlebar() {
+/// 系统外框跟随主题：浅色模式关掉深色框，并把 1px 边框换成浅色，
+/// 否则 DWM 会按深色主题给窗口画一圈近黑边框（浅色主题下就是顶部那条黑边）。
+pub fn set_window_frame(light: bool) {
     let h = main_hwnd();
     if h.is_null() {
         return;
     }
-    let on: i32 = 1;
-    let border: u32 = 0x0017_1019;
+    let dark: i32 = if light { 0 } else { 1 };
+    // DWMWA_BORDER_COLOR 是 COLORREF：0x00BBGGRR
+    let border: u32 = if light { 0x00F7_F2F2 } else { 0x0017_1019 };
     unsafe {
-        let p = &on as *const i32 as *const std::ffi::c_void;
+        let p = &dark as *const i32 as *const std::ffi::c_void;
         // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE（1903+），19 为旧版本
         if DwmSetWindowAttribute(h, 20, p, 4) != 0 {
             DwmSetWindowAttribute(h, 19, p, 4);
         }
-        // 34 = DWMWA_BORDER_COLOR，让 1px 外框与底栏同色
+        // 34 = DWMWA_BORDER_COLOR，让 1px 外框与当前主题同色
         DwmSetWindowAttribute(h, 34, &border as *const u32 as *const std::ffi::c_void, 4);
     }
 }
