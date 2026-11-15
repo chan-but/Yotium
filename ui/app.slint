@@ -4007,6 +4007,9 @@ export component AppWindow inherits Window {
         1.0,
         Math.min(1.9, Math.min(root.width / 1120px, root.height / 640px))
     );
+    /// 歌词行距（行高，随窗口缩放）：行位置、行高与滚动锚点必须用同一数值，
+    /// 否则当前行会随播放进度逐渐偏离锚点（第21批把行高从 40 改到 54 时锚点漏改）
+    property <length> lyric-pitch: 54px * self.now-scale;
     /// 聚焦模式：播放页（route 6）自动进入，或用户手动切沉浸；
     /// 隐藏左侧导航与顶部控件，底栏保留（播放页仍要能控制播放）
     property <bool> focus-mode: root.immersive || root.route == 6;
@@ -4997,7 +5000,7 @@ export component AppWindow inherits Window {
                             clip: true;
 
                             // 内容高 = 视口 90%（首 35% + 尾 55%）+ 所有行
-                            property <length> content-h: self.height * 0.9 + 54px * root.now-scale * root.lyrics.length;
+                            property <length> content-h: self.height * 0.9 + root.lyric-pitch * root.lyrics.length;
                             property <length> min-y: Math.min(0px, self.height - content-h);
                             // 自动位移 + 手动滚动位移，夹在可滚范围内（负值向上）
                             property <length> sum-y: Math.max(
@@ -5016,11 +5019,13 @@ export component AppWindow inherits Window {
                                     x: 16px;
                                     // 行顶落在锚点（视口 35%）+ i 行，位移归零时当前行正好贴锚点
                                     // 悬停时整行轻微上浮 2px（行高与相邻行不变，不引起歌词跳动）
-                                    y: lyric_box.height * 0.35 + i * 54px * root.now-scale;
+                                    y: lyric_box.height * 0.35 + i * root.lyric-pitch;
                                     width: lyric_box.width - 32px;
-                                    height: 54px * root.now-scale;
+                                    height: root.lyric-pitch;
                                     background: transparent;
                                     border-width: 0px;
+                                    // 长句折行时裁在本行内，不压到相邻行
+                                    clip: true;
 
                                     // 只有真正压到文字上才触发悬停/点击，行两侧空白不再响应
                                     Rectangle {
@@ -6283,11 +6288,11 @@ export component AppWindow inherits Window {
             self.lyric-free = false;
         } else if (self.lyric-waiting) {
             // 解锁后的第一次换行才滑回锚点：auto 与 manual 同时补间，最终落到行顶 35%
-            self.lyric-auto-y = -(self.lyric-index * 40px * self.now-scale);
+            self.lyric-auto-y = -(self.lyric-index * self.lyric-pitch);
             self.lyric-manual-y = 0px;
             self.lyric-waiting = false;
         } else if (!self.lyric-free) {
-            self.lyric-auto-y = -(self.lyric-index * 40px * self.now-scale);
+            self.lyric-auto-y = -(self.lyric-index * self.lyric-pitch);
         }
         // lyric-free 期间只更新高亮，不动位移（手动滚动后不立即回中）
     }
