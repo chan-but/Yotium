@@ -211,6 +211,9 @@ const WM_LBUTTONUP: UINT = 0x0202;
 const WM_RBUTTONUP: UINT = 0x0205;
 const WM_HOTKEY: UINT = 0x0312;
 const WM_NULL: UINT = 0x0000;
+const WM_SETICON: UINT = 0x0080;
+const ICON_SMALL: usize = 0;
+const ICON_BIG: usize = 1;
 const TRAY_CB: UINT = 0x8001;
 
 const NIM_ADD: DWORD = 0;
@@ -503,6 +506,40 @@ pub fn focus_main() {
     if !h.is_null() {
         unsafe {
             SetForegroundWindow(h);
+        }
+    }
+}
+
+/// 给主窗口装自定义图标（任务栏 / Alt-Tab / 窗口缩略图都取它），
+/// 图标来自数据目录里的 tray.ico（与托盘、安装包同一个 logo）
+pub fn set_window_icon(path: &std::path::Path) {
+    let h = main_hwnd();
+    if h.is_null() || !path.exists() {
+        return;
+    }
+    let p = wide(&path.to_string_lossy());
+    unsafe {
+        let big = LoadImageW(
+            std::ptr::null_mut(),
+            p.as_ptr(),
+            IMAGE_ICON,
+            0,
+            0,
+            LR_LOADFROMFILE | 0x0040, // LR_DEFAULTSIZE：按系统大图标尺寸取
+        );
+        let small = LoadImageW(
+            std::ptr::null_mut(),
+            p.as_ptr(),
+            IMAGE_ICON,
+            16,
+            16,
+            LR_LOADFROMFILE,
+        );
+        if !big.is_null() {
+            SendMessageW(h, WM_SETICON, ICON_BIG as WPARAM, big as isize);
+        }
+        if !small.is_null() {
+            SendMessageW(h, WM_SETICON, ICON_SMALL as WPARAM, small as isize);
         }
     }
 }

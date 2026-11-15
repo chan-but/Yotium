@@ -3633,10 +3633,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.set_show_perf(true);
 
     // ---- P7：托盘 / 全局热键 / 关闭行为 ----
+    // 托盘图标随包更新：每次都覆盖写，旧数据目录里不会残留上一版图标
     let icon_path = dir.join("tray.ico");
-    if !icon_path.exists() {
-        let _ = std::fs::write(&icon_path, include_bytes!("../assets/tray.ico"));
-    }
+    let _ = std::fs::write(&icon_path, include_bytes!("../assets/tray.ico"));
     let shell_rx = shell::spawn(Some(icon_path.as_path()));
     let tray_ready = shell::tray_ready();
     dlog(&format!("SHELL tray_ready={tray_ready}"));
@@ -3707,8 +3706,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let app2 = app.clone_strong();
         let st = state.clone();
+        let icon_for_win = icon_path.clone();
         slint::Timer::single_shot(Duration::from_millis(120), move || {
             shell::make_borderless();
+            // 窗口/任务栏图标：与托盘、安装包共用同一张 logo
+            shell::set_window_icon(&icon_for_win);
             // 系统外框/边框色跟随当前主题，避免浅色下露出一圈黑边
             shell::set_window_frame(cfg_theme == 2);
             // winit 之后仍可能按初始样式把系统按钮加回来，起一个低频卫兵兜底
