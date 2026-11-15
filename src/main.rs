@@ -1271,6 +1271,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     dlog("BOOT");
 
     let dir = data_dir(&args);
+    // 「清除数据」重启后：先删旧库与缓存，再按空库初始化
+    purge_after_clear(&dir);
     // 老版本数据在系统盘 APPDATA：首次升级搬到默认的 D 盘目录，避免升级后曲库变空
     migrate_legacy_data_dir(&args, &dir);
     let dir = data_dir(&args);
@@ -1922,6 +1924,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         enter_route(&app2, &st, 3);
                         return;
                     }
+                }
+                7 => {
+                    // 「清除数据」：先写标记再重启，真正删除放到下次启动（此时库文件已释放）
+                    let dir = state_data_dir(&st);
+                    if let Err(e) = std::fs::write(dir.join("clear.pending"), b"clear") {
+                        flash_status(&app2, &format!("清除数据失败：{e}"));
+                        close_modal(&app2, &st);
+                        return;
+                    }
+                    dlog(&format!("CLEAR_DATA pending dir={}", dir.display()));
+                    relaunch(&app2);
+                    return;
                 }
                 _ => {}
             }
@@ -3016,6 +3030,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     dlog(&format!("DATA_DIR_SET_FAIL {e}"));
                 }
             }
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_settings_clear_data(move || {
+            open_confirm(
+                &app2,
+                &st,
+                7,
+                "清除所有应用数据？",
+                "将删除：曲库索引（library.db）、封面缓存、播放统计与历史、收藏、歌单、曲库目录列表、全部设置。\n磁盘上的音乐文件不会被删除或修改。\n清除后应用会自动重启为空库，需要重新添加曲库目录。",
+                "确认清除",
+            );
+            dlog("CLEAR_DATA confirm-open");
         });
         let app2 = app.clone_strong();
         let st = state.clone();
@@ -7592,6 +7619,58 @@ fn close_modal(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     app.set_modal_danger(false);
     app.set_modal_input("".into());
     app.set_modal_items(ModelRc::new(VecModel::from(Vec::<PickItem>::new())));
+}
+
+/// 「清除数据」确认后：以相同参数重启本体（新进程启动时删除旧数据）
+fn relaunch(app: &AppWindow) {
+    if let Ok(exe) = std::env::current_exe() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        match cmd.spawn() {
+            Ok(_) => dlog("CLEAR_DATA relaunch ok"),
+            Err(e) => dlog(&format!("CLEAR_DATA relaunch fail {e}")),
+        }
+    }
+    let _ = app.hide();
+    slint::quit_event_loop().ok();
+}
+
+/// 启动时若存在 clear.pending：等旧进程释放文件后删除应用自己生成的数据。
+/// 只删 library.db / -wal / -shm、covers 缓存与托盘图标，绝不触碰用户音乐文件。
+fn purge_after_clear(dir: &std::path::Path) {
+    let marker = dir.join("clear.pending");
+    if !marker.is_file() {
+        return;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let mut failed: Vec<&str> = Vec::new();
+    for name in ["library.db", "library.db-wal", "library.db-shm", "tray.ico"] {
+        let p = dir.join(name);
+        for _ in 0..40 {
+            if !p.exists() || std::fs::remove_file(&p).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if p.exists() {
+            failed.push(name);
+        }
+    }
+    let covers = dir.join("covers");
+    if covers.is_dir() && std::fs::remove_dir_all(&covers).is_err() {
+        failed.push("covers");
+    }
+    let _ = std::fs::remove_file(&marker);
+    dlog(&format!(
+        "CLEAR_DATA done dir={} failed={failed:?}",
+        dir.display()
+    ));
 }
 
 /// 文本输入弹窗（重命名 / 描述 / 新建歌单）

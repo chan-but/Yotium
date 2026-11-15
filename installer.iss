@@ -36,6 +36,8 @@ Name: "cn"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："; Flags: checkedonce
 
 [Files]
+; 只打包程序本体与图标。运行期数据（library.db、封面缓存、设置、data-dir.txt、日志）
+; 一律不进安装包：它们由程序首次启动时在数据目录自行初始化。
 Source: "target\release\yotium.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "assets\tray.ico"; DestDir: "{app}"; DestName: "yotium.ico"; Flags: ignoreversion
 

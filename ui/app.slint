@@ -4056,6 +4056,8 @@ export component AppWindow inherits Window {
     callback settings-rescan();
     /// 选择新的数据目录（复制现有库后需重启生效）
     callback settings-pick-data-dir();
+    /// 清除应用数据（二次确认后删除库/缓存/设置并重启，不动音乐文件）
+    callback settings-clear-data();
     callback settings-toggle(string);
     callback settings-theme(int);
     callback settings-lyr-font(float);
@@ -5619,6 +5621,57 @@ export component AppWindow inherits Window {
                             Rectangle { horizontal-stretch: 1; background: transparent; }
                             Capsule { label: "滚动压测"; clicked => { root.scroll-test-requested(); } }
                             Capsule { label: "性能叠加"; active: root.show-perf; clicked => { root.toggle-perf(); } }
+                        }
+                    }
+
+                    // ---- 清除数据 ----
+                    Rectangle {
+                        height: 96px;
+                        border-radius: 12px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.line;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                vertical-stretch: 1;
+                                spacing: 3px;
+                                alignment: center;
+                                Text { text: "清除数据"; color: Theme.ink-2; font-size: 13px; }
+                                Text {
+                                    text: "删除曲库索引、封面缓存、播放统计与历史、收藏、歌单、曲库目录和全部设置；不会删除或修改磁盘上的音乐文件";
+                                    color: Theme.ink-4;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "清除后应用自动重启为空库，需要重新添加曲库目录";
+                                    color: Theme.ink-4;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                            Rectangle {
+                                width: 108px;
+                                height: 30px;
+                                border-radius: 15px;
+                                background: cd_touch.has-hover ? #4a2028 : #361a20;
+                                border-width: 1px;
+                                border-color: #7a2f3a;
+
+                                Text {
+                                    text: "清除数据…";
+                                    color: #ff8f8f;
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                cd_touch := TouchArea { clicked => { root.settings-clear-data(); } }
+                            }
                         }
                     }
 
