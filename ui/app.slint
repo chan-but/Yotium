@@ -3104,6 +3104,9 @@ component LyricsEditor inherits Rectangle {
     in property <bool> synced: false;
     in property <string> status: "";
     in property <bool> busy: false;
+    /// 与播放页共用的歌词字号/行距配置（设置页可调）
+    in property <float> lyr-font: 19;
+    in property <float> lyr-gap: 54;
     in-out property <[LyricLine]> lines;
 
     callback close();
@@ -3222,7 +3225,8 @@ component LyricsEditor inherits Rectangle {
             spacing: 6px;
 
             for line[i] in root.lines : Rectangle {
-                height: 40px;
+                // 行高同时跟随「行间距」配置（编辑页不做 1:1 放大，避免过于松散）
+                height: Math.max(40px, root.lyr-gap * 0.8 * 1px);
                 border-radius: 8px;
                 background: Theme.line-2;
 
@@ -3260,7 +3264,7 @@ component LyricsEditor inherits Rectangle {
                         height: 100%;
                         text: line.text;
                         color: Theme.ink-2;
-                        font-size: 14px;
+                        font-size: root.lyr-font * 1px;
                         single-line: true;
                         vertical-alignment: center;
                         edited => { root.text-edited(i, self.text); }
@@ -4009,7 +4013,7 @@ export component AppWindow inherits Window {
     );
     /// 歌词行距（行高，随窗口缩放）：行位置、行高与滚动锚点必须用同一数值，
     /// 否则当前行会随播放进度逐渐偏离锚点（第21批把行高从 40 改到 54 时锚点漏改）
-    property <length> lyric-pitch: 54px * self.now-scale;
+    property <length> lyric-pitch: Math.max(root.cfg-lyr-gap, root.cfg-lyr-font * 1.6) * 1px * self.now-scale;
     /// 聚焦模式：播放页（route 6）自动进入，或用户手动切沉浸；
     /// 隐藏左侧导航与顶部控件，底栏保留（播放页仍要能控制播放）
     property <bool> focus-mode: root.immersive || root.route == 6;
@@ -4037,8 +4041,11 @@ export component AppWindow inherits Window {
     /// 当前数据目录（库文件与封面缓存所在位置）
     in-out property <string> cfg-data-dir: "";
     in-out property <float> cfg-opacity: 1.0;
-    /// 0 暗紫（默认）1 纯黑
+    /// 0 暗紫（默认）1 纯黑 2 浅色
     in-out property <int> cfg-theme: 0;
+    /// 歌词字号（非当前行，逻辑 px）与行距（行高，逻辑 px）：播放页与歌词编辑页共用
+    in-out property <float> cfg-lyr-font: 19;
+    in-out property <float> cfg-lyr-gap: 54;
     /// 计入「听完」的收听进度百分比：80 / 85 / 90 / 95 / 100
     in-out property <int> cfg-stat-pct: 90;
     in-out property <[string]> lib-roots;
@@ -4051,6 +4058,8 @@ export component AppWindow inherits Window {
     callback settings-pick-data-dir();
     callback settings-toggle(string);
     callback settings-theme(int);
+    callback settings-lyr-font(float);
+    callback settings-lyr-gap(float);
     callback settings-opacity(float);
     callback settings-close-mode(bool);
     callback settings-stat-pct(int);
@@ -5042,7 +5051,7 @@ export component AppWindow inherits Window {
                                             text: line.text;
                                             // 层级两档：当前行满色且明显更大；已播放/未播放同为弱化一档
                                             color: i == root.lyric-index ? Theme.ink : (line_touch.has-hover ? Theme.ink-2 : Theme.ink-3);
-                                            font-size: (i == root.lyric-index ? 22px : 19px) * root.now-scale;
+                                            font-size: (i == root.lyric-index ? root.cfg-lyr-font + 3 : root.cfg-lyr-font) * 1px * root.now-scale;
                                             font-weight: i == root.lyric-index ? 600 : 400;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
@@ -5382,6 +5391,99 @@ export component AppWindow inherits Window {
                                     kind: 7;
                                     btn-size: 28px;
                                     clicked => { root.settings-opacity(Math.min(1.0, root.cfg-opacity + 0.05)); }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- 歌词显示 ----
+                    Rectangle {
+                        height: 356px;
+                        border-radius: 12px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.line;
+
+                        VerticalLayout {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                height: 22px;
+                                spacing: 8px;
+                                Text { text: "歌词显示"; color: Theme.ink-2; font-size: 13px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Text { text: "播放页与歌词编辑页共用 · 拖动即时预览"; color: Theme.ink-4; font-size: 10px; vertical-alignment: center; }
+                            }
+                            HorizontalLayout {
+                                height: 28px;
+                                spacing: 8px;
+                                Text { text: "每行字号"; color: Theme.ink-2; font-size: 12px; width: 60px; vertical-alignment: center; }
+                                Slider {
+                                    horizontal-stretch: 1;
+                                    minimum: 14;
+                                    maximum: 26;
+                                    value: root.cfg-lyr-font;
+                                    changed(v) => { root.settings-lyr-font(v); }
+                                }
+                                Text {
+                                    text: Math.round(root.cfg-lyr-font) + " px";
+                                    color: Theme.accent-text;
+                                    font-size: 12px;
+                                    width: 48px;
+                                    horizontal-alignment: end;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 28px;
+                                spacing: 8px;
+                                Text { text: "行间距"; color: Theme.ink-2; font-size: 12px; width: 60px; vertical-alignment: center; }
+                                Slider {
+                                    horizontal-stretch: 1;
+                                    minimum: 40;
+                                    maximum: 90;
+                                    value: root.cfg-lyr-gap;
+                                    changed(v) => { root.settings-lyr-gap(v); }
+                                }
+                                Text {
+                                    text: Math.round(root.cfg-lyr-gap) + " px";
+                                    color: Theme.accent-text;
+                                    font-size: 12px;
+                                    width: 48px;
+                                    horizontal-alignment: end;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            // 预览：与播放页同一套字色/字号/行距（当前行 +3px 加粗）
+                            Rectangle {
+                                height: 230px;
+                                border-radius: 8px;
+                                background: Theme.line-2;
+                                clip: true;
+                                property <length> pv-pitch: Math.max(root.cfg-lyr-gap, root.cfg-lyr-font * 1.6) * 1px;
+
+                                for s[i] in ["上一行歌词，未播放时是弱化的一档", "当前这一行高亮并放大显示，拖动滑块立即变化", "长句会自动折行，行距随之变化"] : Rectangle {
+                                    x: 12px;
+                                    y: 92px - parent.pv-pitch + i * parent.pv-pitch;
+                                    width: parent.width - 24px;
+                                    height: parent.pv-pitch;
+                                    background: transparent;
+                                    clip: true;
+
+                                    Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: s;
+                                        color: i == 1 ? Theme.ink : Theme.ink-3;
+                                        font-size: (i == 1 ? root.cfg-lyr-font + 3 : root.cfg-lyr-font) * 1px;
+                                        font-weight: i == 1 ? 600 : 400;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                    }
                                 }
                             }
                         }
@@ -6467,6 +6569,8 @@ export component AppWindow inherits Window {
         synced: root.lyr-synced;
         status: root.lyr-status;
         busy: root.lyr-busy;
+        lyr-font: root.cfg-lyr-font;
+        lyr-gap: root.cfg-lyr-gap;
         lines: root.lyr-lines;
         close => { root.lyr-close(); }
         mode-changed(m) => { root.lyr-mode-changed(m); }

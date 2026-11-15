@@ -1313,6 +1313,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|v| v.parse::<i32>().ok())
         .unwrap_or(0)
         .clamp(0, 2);
+    // 歌词字号（非当前行）/行距：设置页可调，播放页与编辑页共用
+    let cfg_lyr_font = db
+        .setting("lyr.font")
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(19.0)
+        .clamp(14.0, 26.0);
+    let cfg_lyr_gap = db
+        .setting("lyr.gap")
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(54.0)
+        .clamp(40.0, 90.0);
     // 统计口径：计入「听完」的收听进度百分比
     let stats_pct = db
         .setting("stat.pct")
@@ -1482,6 +1493,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.set_cfg_close_tray(cfg_close_tray);
     app.set_cfg_opacity(cfg_opacity);
     app.set_cfg_theme(cfg_theme);
+    app.set_cfg_lyr_font(cfg_lyr_font);
+    app.set_cfg_lyr_gap(cfg_lyr_gap);
     app.set_cfg_stat_pct(stats_pct);
     app.set_cfg_lrclib(db.setting("net.lrclib").map(|v| v != "0").unwrap_or(true));
     app.set_cfg_itunes(db.setting("net.itunes").map(|v| v != "0").unwrap_or(true));
@@ -3079,6 +3092,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app2.set_cfg_opacity(v);
             shell::set_opacity(v);
             dlog(&format!("SETTING opacity={v:.2}"));
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_settings_lyr_font(move |v| {
+            let v = v.clamp(14.0, 26.0).round();
+            st.borrow().db.set_setting("lyr.font", &format!("{v:.0}"));
+            app2.set_cfg_lyr_font(v);
+            dlog(&format!("SETTING lyr.font={v:.0}"));
+        });
+        let app2 = app.clone_strong();
+        let st = state.clone();
+        app.on_settings_lyr_gap(move |v| {
+            let v = v.clamp(40.0, 90.0).round();
+            st.borrow().db.set_setting("lyr.gap", &format!("{v:.0}"));
+            app2.set_cfg_lyr_gap(v);
+            dlog(&format!("SETTING lyr.gap={v:.0}"));
         });
         let app2 = app.clone_strong();
         let st = state.clone();
