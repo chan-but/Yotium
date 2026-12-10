@@ -15,7 +15,7 @@ Yotium 是一款面向 Windows 的**本地音乐播放器**，使用 Rust 编写
 
 ## 界面预览
 
-> **图片占位说明**：以下截图位置已预留，把对应文件放到 `docs/images/` 目录后即可自动显示；文件名见每张图下方的路径。
+> **截图说明**：以下图片位于 `docs/images/`；需要更新时直接替换同名文件即可。
 
 ![曲库主界面](docs/images/main-library.png)
 *图 1 · 曲库主界面 —— `docs/images/main-library.png`*
@@ -23,11 +23,11 @@ Yotium 是一款面向 Windows 的**本地音乐播放器**，使用 Rust 编写
 ![专辑网格](docs/images/album-grid.png)
 *图 2 · 专辑网格 —— `docs/images/album-grid.png`*
 
-![黑胶播放页](docs/images/player-vinyl.png)
-*图 3 · 黑胶播放页 —— `docs/images/player-vinyl.png`*
+![艺人页](docs/images/artist-list.png)
+*图 3 · 艺人页 —— `docs/images/artist-list.png`*
 
-![歌词播放页](docs/images/player-lyrics.png)
-*图 4 · 歌词播放页 —— `docs/images/player-lyrics.png`*
+![黑胶播放页](docs/images/player-vinyl.png)
+*图 4 · 黑胶播放页（右侧为同步歌词） —— `docs/images/player-vinyl.png`*
 
 ![音乐统计](docs/images/stats.png)
 *图 5 · 音乐统计 —— `docs/images/stats.png`*
@@ -328,16 +328,16 @@ Yotium/
 
 ---
 
-## 图片占位清单
+## 图片清单
 
-把截图按以下文件名放入 `docs/images/`，README 中对应位置会自动显示：
+截图位于 `docs/images/`：
 
 | 文件 | 内容 |
 |---|---|
 | `docs/images/main-library.png` | 曲库主界面 |
 | `docs/images/album-grid.png` | 专辑网格 |
-| `docs/images/player-vinyl.png` | 黑胶播放页 |
-| `docs/images/player-lyrics.png` | 歌词播放页 |
+| `docs/images/artist-list.png` | 艺人页 |
+| `docs/images/player-vinyl.png` | 黑胶播放页（含同步歌词） |
 | `docs/images/stats.png` | 音乐统计页 |
 | `docs/images/tag-editor.png` | 标签编辑与在线匹配 |
 | `docs/images/mini-player.png` | 迷你窗 |
